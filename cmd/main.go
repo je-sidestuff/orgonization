@@ -1,13 +1,44 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"log"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
 	"time"
 
+	"github.com/je-sidestuff/orgonization/agent"
 	"github.com/je-sidestuff/orgonization/templates"
 )
+
+// dirEnvVar names the working directory of the agent when -dir is not given.
+const dirEnvVar = "ORGONIZATION_DIR"
+
+// runAgent runs the agent in dir until interrupted or terminated.
+func runAgent(dir string, interval time.Duration) {
+	if dir == "" {
+		dir = os.Getenv(dirEnvVar)
+	}
+	if dir == "" {
+		fmt.Fprintf(os.Stderr, "agent needs a working directory: give -dir or set %s\n", dirEnvVar)
+		os.Exit(1)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bad directory %q: %v\n", dir, err)
+		os.Exit(1)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := agent.Run(ctx, abs, interval, log.Printf); err != nil {
+		fmt.Fprintf(os.Stderr, "agent failed: %v\n", err)
+		os.Exit(1)
+	}
+}
 
 func handleBuiltinTemplate(builtin string) {
 	switch builtin {
@@ -74,6 +105,13 @@ func main() {
 	var builtin string
 	templateCmd.StringVar(&builtin, "builtin", "", "Builtin template to use (optional)")
 
+	// Define agent subcommand and its flags
+	agentCmd := flag.NewFlagSet("agent", flag.ExitOnError)
+	var agentDir string
+	agentCmd.StringVar(&agentDir, "dir", "", "Working directory to organize (default: $"+dirEnvVar+")")
+	var agentInterval time.Duration
+	agentCmd.DurationVar(&agentInterval, "interval", 30*time.Second, "Time between passes over the working directory")
+
 	// Parse command line arguments with main command
 	if err := mainCmd.Parse(os.Args[1:]); err != nil {
 		fmt.Println(err)
@@ -94,6 +132,13 @@ func main() {
 		if builtin != "" {
 			handleBuiltinTemplate(builtin)
 		}
+
+	case "agent":
+		if err := agentCmd.Parse(os.Args[2:]); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		runAgent(agentDir, agentInterval)
 
 	default:
 		fmt.Fprintf(os.Stderr, "Invalid subcommand: %s", os.Args[1])
