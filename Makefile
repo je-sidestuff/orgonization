@@ -52,6 +52,10 @@ build:       ## Build for current OS
 	go build -o $(BUILD_DIR)/$(BINARY_NAME) ./${APP_DIR}
 
 
+.PHONY: run
+run:         ## Run the agent in the foreground (working dir from $ORGONIZATION_DIR); the UFA managed-app 'run' target
+	./$(BUILD_DIR)/$(BINARY_NAME) agent
+
 .PHONY: build-all
 build-all:   ## Cross-compile for multiple platforms
 	@mkdir -p $(BUILD_DIR)
