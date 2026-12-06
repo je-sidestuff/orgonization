@@ -188,3 +188,7 @@ func (t *testFilesystemConfiguration) GetConfigPath() string {
 func (t *testFilesystemConfiguration) GetOrgoDirectoryPath() string {
 	return t.orgoDirectoryPath
 }
+
+func (t *testFilesystemConfiguration) GetNotesRootPath() string {
+	return ""
+}

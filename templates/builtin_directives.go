@@ -7,11 +7,14 @@ import (
 
 // RawInputFile is the inbox file, relative to the input/output folders, that collects raw input
 // during a day.
-const RawInputFile = "collection/inbox/raw_input.txt"
+const WeeklyNotesDir = "collection/weekly-notes"
+
+// RawInputFile = "collection/inbox/raw_input.txt"
 
 type builtinDirectiveTriggerClasses struct {
 	matchCommandToken DirectiveTriggerClass
 	dayChanged        DirectiveTriggerClass
+	everyTick         DirectiveTriggerClass
 }
 
 var builtinDirectiveTriggerClassesInstance = &builtinDirectiveTriggerClasses{
@@ -37,11 +40,22 @@ var builtinDirectiveTriggerClassesInstance = &builtinDirectiveTriggerClasses{
 			NamedFile,
 		},
 	},
+	everyTick: DirectiveTriggerClass{
+		Name:        "AlwaysExecute",
+		AllowedArgs: []DirectiveTriggerArg{},
+		Inputs: []DirectiveTriggerCondition{
+			Always,
+		},
+		Outputs: []DirectiveTriggerTarget{
+			NamedFile,
+		},
+	},
 }
 
 type builtinDirectiveActionClasses struct {
 	replaceTokenWithFuncResult DirectiveActionClass
 	archiveFileWithDate        DirectiveActionClass
+	ensureWeeklyNote           DirectiveActionClass
 }
 
 var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
@@ -70,6 +84,18 @@ var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
 			ArchiveFileWithDate,
 		},
 	},
+	ensureWeeklyNote: DirectiveActionClass{
+		Name: "EnsureWeeklyNote",
+		AllowedArgs: []DirectiveActionArg{
+			TargetFile,
+		},
+		Targets: []DirectiveTriggerTarget{
+			NamedFile,
+		},
+		Effects: []DirectiveActionEffect{
+			CreateWeeklyNote,
+		},
+	},
 }
 
 func GetStatusResult(args []string) (string, error) {
@@ -92,6 +118,7 @@ type builtinDirectives struct {
 	weeklyNotesDirective DirectiveConfiguration
 	statusDirective      DirectiveConfiguration
 	rawInputRotation     DirectiveConfiguration
+	weeklyNoteCreation   DirectiveConfiguration
 }
 
 var builtinDirectivesInstance = &builtinDirectives{
@@ -160,6 +187,31 @@ var builtinDirectivesInstance = &builtinDirectives{
 			},
 		},
 	},
+	// Each week's note is created (once) in the notes repository, under collection/weekly-notes/.
+	// It starts with a <WEEKLY_NOTES:> token, which WeeklyNotesReplace expands in place.
+	weeklyNoteCreation: DirectiveConfiguration{
+		Name: "WeeklyNoteCreation",
+		DirectiveActions: []DirectiveAction{
+			{
+				Name:  "EnsureWeeklyNote",
+				Class: builtinDirectiveActionClassesInstance.ensureWeeklyNote,
+				Args: map[DirectiveActionArg]string{
+					TargetFile: WeeklyNotesDir,
+				},
+			},
+		},
+		DirectiveTriggers: []DirectiveTrigger{
+			{
+				Name:  "EveryTick",
+				Class: builtinDirectiveTriggerClassesInstance.everyTick,
+				Args:  map[DirectiveTriggerArg]string{},
+			},
+		},
+	},
+}
+
+func GetWeeklyNoteCreationDirective() DirectiveConfiguration {
+	return builtinDirectivesInstance.weeklyNoteCreation
 }
 
 func GetRawInputRotationDirective() DirectiveConfiguration {
@@ -175,5 +227,6 @@ func GetDefaultTemplateDirectives() []DirectiveConfiguration {
 	return []DirectiveConfiguration{
 		builtinDirectivesInstance.weeklyNotesDirective,
 		builtinDirectivesInstance.statusDirective,
-		builtinDirectivesInstance.rawInputRotation}
+		builtinDirectivesInstance.rawInputRotation,
+		builtinDirectivesInstance.weeklyNoteCreation}
 }

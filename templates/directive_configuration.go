@@ -105,6 +105,9 @@ const (
 	// ArchiveFileWithDate renames the target file so that the date of the day that just ended is
 	// part of its name (raw_input.txt becomes raw_input_<date>.txt).
 	ArchiveFileWithDate
+	// CreateWeeklyNote creates the current week's note file (<year>-W<week>.md) in the target
+	// directory of the notes repository if it does not yet exist.
+	CreateWeeklyNote
 )
 
 type DirectiveTriggerClass struct {

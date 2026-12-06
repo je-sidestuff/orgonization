@@ -55,6 +55,7 @@ type templateProcessor struct {
 	logLevel                  slog.Level
 	ephemeralInput            string
 	orgoDirectoryPath         string
+	notesRootPath             string
 	now                       func() time.Time
 	lastTickDay               string
 }
@@ -271,6 +272,12 @@ func (tp *templateProcessor) Tick() error {
 							return err
 						}
 					}
+					if target == NamedFile && slices.Contains(action.Class.Effects, CreateWeeklyNote) {
+						if err := tp.ensureWeeklyNote(action.Args[TargetFile]); err != nil {
+							tp.logger.Error("Error creating weekly note", slog.String("error", err.Error()))
+							return err
+						}
+					}
 					if target == MatchedToken {
 
 						// If we have a 'ReplaceToken' effect then we will traverse our map of files to matched tokens
@@ -407,6 +414,7 @@ func (tp *templateProcessor) InitializeFilesystem(FilesystemConfiguration Filesy
 	tp.inputFileFolderPaths = append(tp.inputFileFolderPaths, FilesystemConfiguration.GetInputFileFolderPaths()...)
 	tp.outputFileFolderPaths = append(tp.outputFileFolderPaths, FilesystemConfiguration.GetOutputFileFolderPaths()...)
 	tp.orgoDirectoryPath = FilesystemConfiguration.GetOrgoDirectoryPath()
+	tp.notesRootPath = FilesystemConfiguration.GetNotesRootPath()
 
 	outputFileProcessor := NewFileProcessor("output", false, tp.logLevel)
 	sysoutFileProcessor := NewFileProcessor("sysout", true, tp.logLevel)

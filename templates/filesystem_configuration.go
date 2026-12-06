@@ -12,6 +12,9 @@ type FilesystemConfiguration interface {
 	GetOutputFileFolderPaths() []string
 	GetConfigPath() string
 	GetOrgoDirectoryPath() string
+	// GetNotesRootPath is the root of the notes repository orgonization works on. Files that
+	// orgonization creates (such as weekly notes) are placed in it. May be empty.
+	GetNotesRootPath() string
 }
 
 type filesystemConfiguration struct {
@@ -20,9 +23,10 @@ type filesystemConfiguration struct {
 	outputFileFolderPaths []string
 	configPath            string
 	orgoDirectoryPath     string
+	notesRootPath         string
 }
 
-func newFilesystemConfiguration(name string, inputPaths, outputPaths []string, configPath, orgoPath string) (FilesystemConfiguration, error) {
+func newFilesystemConfiguration(name string, inputPaths, outputPaths []string, configPath, orgoPath, notesRoot string) (FilesystemConfiguration, error) {
 	expandedInputPaths := make([]string, len(inputPaths))
 	for i, path := range inputPaths {
 		expanded, err := expandPath(path)
@@ -51,12 +55,21 @@ func newFilesystemConfiguration(name string, inputPaths, outputPaths []string, c
 		return nil, err
 	}
 
+	expandedNotesRoot := ""
+	if notesRoot != "" {
+		expandedNotesRoot, err = expandPath(notesRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return &filesystemConfiguration{
 		name:                  name,
 		inputFileFolderPaths:  expandedInputPaths,
 		outputFileFolderPaths: expandedOutputPaths,
 		configPath:            expandedConfigPath,
 		orgoDirectoryPath:     expandedOrgoPath,
+		notesRootPath:         expandedNotesRoot,
 	}, nil
 }
 
@@ -80,6 +93,10 @@ func (f *filesystemConfiguration) GetOrgoDirectoryPath() string {
 	return f.orgoDirectoryPath
 }
 
+func (f *filesystemConfiguration) GetNotesRootPath() string {
+	return f.notesRootPath
+}
+
 func GetDefaultFilesystemConfiguration() (FilesystemConfiguration, error) {
 	return newFilesystemConfiguration(
 		"default",
@@ -87,6 +104,7 @@ func GetDefaultFilesystemConfiguration() (FilesystemConfiguration, error) {
 		[]string{"~/.orgo/outfiles", "~/notes"},
 		"~/.orgo/config.yaml",
 		"~/.orgo/",
+		"~/notes",
 	)
 }
 
@@ -103,6 +121,7 @@ func GetDirectoryFilesystemConfiguration(dir string) (FilesystemConfiguration, e
 		[]string{abs},
 		filepath.Join(abs, ".orgonization", "config.yaml"),
 		filepath.Join(abs, ".orgonization"),
+		abs,
 	)
 }
 
@@ -113,6 +132,7 @@ func GetEmptyFilesystemConfiguration() (FilesystemConfiguration, error) {
 		[]string{},
 		"~/.orgo/config.yaml",
 		"~/.orgo/",
+		"",
 	)
 }
 
