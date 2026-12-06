@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes Timeline</title>
+<style>
+  :root { --bg:#f7f7f4; --fg:#1d2330; --muted:#6b7385; --line:#d5d8df; --accent:#2f6fdb; --voice:#c2410c; --panel:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171f; --fg:#e6e8ee; --muted:#9097a8; --line:#333a49; --accent:#6ea1ff; --voice:#fb923c; --panel:#1c212c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); display:flex; flex-direction:column; height:100vh; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  header .meta { color:var(--muted); font-size:12px; margin-left:auto; }
+  button { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:4px 10px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--accent); }
+  label { color:var(--muted); font-size:12px; }
+  input[type=range] { width:220px; vertical-align:middle; }
+  #scale-label { display:inline-block; min-width:130px; color:var(--muted); font-size:12px; }
+  #viewport { position:relative; flex:1 1 55%; overflow:auto; border-bottom:1px solid var(--line); min-height:200px; }
+  #canvas { position:relative; height:100%; min-height:260px; }
+  .tick { position:absolute; top:0; bottom:0; border-left:1px solid var(--line); }
+  .tick.major { border-left-color:var(--muted); }
+  .tick span { position:absolute; top:2px; left:4px; font-size:11px; color:var(--muted); white-space:nowrap; }
+  .event { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; border-radius:50%; background:var(--accent); border:2px solid var(--panel); cursor:pointer; }
+  .event.voice { background:var(--voice); }
+  .event.approx { opacity:.7; border-style:dashed; border-color:var(--muted); }
+  .event.selected { outline:3px solid var(--accent); outline-offset:2px; }
+  .event .tip { display:none; position:absolute; left:14px; top:-6px; max-width:260px; padding:3px 8px; background:var(--panel); border:1px solid var(--line); border-radius:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; z-index:5; font-size:12px; }
+  .event:hover .tip { display:block; }
+  #detail { flex:1 1 45%; overflow:auto; padding:12px 16px; background:var(--panel); }
+  #detail h2 { font-size:14px; margin:0 0 6px; }
+  #detail dl { display:grid; grid-template-columns:max-content 1fr; gap:2px 12px; margin:0 0 10px; color:var(--muted); font-size:12px; }
+  #detail dd { margin:0; color:var(--fg); }
+  #detail pre { white-space:pre-wrap; word-wrap:break-word; font:inherit; margin:0; padding:10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); }
+  .empty { padding:40px; text-align:center; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Notes Timeline</h1>
+  <span>
+    <label for="scale">Time scale</label>
+    <input id="scale" type="range" min="0" max="1000" value="500">
+    <span id="scale-label"></span>
+  </span>
+  <span id="presets">
+    <button data-hours="1">Hour</button>
+    <button data-hours="24">Day</button>
+    <button data-hours="168">Week</button>
+    <button data-hours="720">Month</button>
+    <button id="fit">Fit all</button>
+  </span>
+  <span class="meta" id="meta"></span>
+</header>
+<div id="viewport"><div id="canvas"></div></div>
+<div id="detail"><div class="empty">Click an event on the timeline to see its details.</div></div>
+
+<script id="timeline-data" type="application/json">{{EVENTS_JSON}}</script>
+<script>
+(function () {
+  "use strict";
+  var data = JSON.parse(document.getElementById("timeline-data").textContent);
+  var events = data.events.map(function (e) { e.t = Date.parse(e.time); return e; })
+                          .sort(function (a, b) { return a.t - b.t; });
+  var HOUR = 3600000;
+  // The scale is "pixels per hour" on a log slider: 2 px/h (about 20 days per 1000px) up to
+  // 6000 px/h (about 10 minutes per 1000px).
+  var MIN_PPH = 2, MAX_PPH = 6000;
+  var pph = 40;
+  var selected = null;
+
+  var viewport = document.getElementById("viewport");
+  var canvas = document.getElementById("canvas");
+  var slider = document.getElementById("scale");
+  var scaleLabel = document.getElementById("scale-label");
+  var detail = document.getElementById("detail");
+
+  document.getElementById("meta").textContent =
+    events.length + " event" + (events.length === 1 ? "" : "s") +
+    " from " + data.sources + " file" + (data.sources === 1 ? "" : "s") +
+    " · generated " + data.generated;
+
+  function sliderToPph(v) { return MIN_PPH * Math.pow(MAX_PPH / MIN_PPH, v / 1000); }
+  function pphToSlider(p) { return Math.round(1000 * Math.log(p / MIN_PPH) / Math.log(MAX_PPH / MIN_PPH)); }
+
+  function describeScale() {
+    var hours = 1000 / pph;
+    if (hours < 2) return Math.round(hours * 60) + " min per 1000px";
+    if (hours < 48) return hours.toFixed(1) + " h per 1000px";
+    return (hours / 24).toFixed(1) + " days per 1000px";
+  }
+
+  var start = events.length ? events[0].t : Date.now();
+  var end = events.length ? events[events.length - 1].t : Date.now();
+  // Start on a local midnight so day ticks line up.
+  var origin = new Date(start); origin.setHours(0, 0, 0, 0); origin = origin.getTime();
+  var last = new Date(end); last.setHours(0, 0, 0, 0); last = last.getTime() + 24 * HOUR;
+
+  function xOf(t) { return (t - origin) / HOUR * pph + 20; }
+
+  var TICK_STEPS = [
+    [60000, "t"], [5 * 60000, "t"], [15 * 60000, "t"], [30 * 60000, "t"], [HOUR, "t"], [3 * HOUR, "t"],
+    [6 * HOUR, "t"], [12 * HOUR, "t"], [24 * HOUR, "d"], [7 * 24 * HOUR, "d"], [30 * 24 * HOUR, "d"]
+  ];
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function fmtDate(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function fmtTime(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+
+  function drawTicks() {
+    var step = TICK_STEPS[TICK_STEPS.length - 1];
+    for (var i = 0; i < TICK_STEPS.length; i++) {
+      if (TICK_STEPS[i][0] / HOUR * pph >= 70) { step = TICK_STEPS[i]; break; }
+    }
+    for (var t = origin; t <= last; t += step[0]) {
+      var d = new Date(t);
+      var midnight = d.getHours() === 0 && d.getMinutes() === 0;
+      var el = document.createElement("div");
+      el.className = "tick" + (midnight ? " major" : "");
+      el.style.left = xOf(t) + "px";
+      var label = step[1] === "d" ? fmtDate(d) : (midnight ? fmtDate(d) + " " : "") + fmtTime(d);
+      var span = document.createElement("span");
+      span.textContent = label;
+      el.appendChild(span);
+      canvas.appendChild(el);
+    }
+  }
+
+  function render() {
+    canvas.innerHTML = "";
+    canvas.style.width = Math.max(viewport.clientWidth, xOf(last) + 40) + "px";
+    scaleLabel.textContent = describeScale();
+    if (!events.length) {
+      canvas.innerHTML = '<div class="empty">No notes found yet.</div>';
+      return;
+    }
+    drawTicks();
+
+    // Events closer than 16px are stacked into lanes so none hide another.
+    var laneEnds = [];
+    events.forEach(function (e) {
+      var x = xOf(e.t), lane = 0;
+      while (laneEnds[lane] !== undefined && x - laneEnds[lane] < 16) lane++;
+      laneEnds[lane] = x;
+      var el = document.createElement("div");
+      el.className = "event" + (e.medium === "voice" ? " voice" : "") + (e.approx ? " approx" : "") +
+                     (e === selected ? " selected" : "");
+      el.style.left = x + "px";
+      el.style.top = (40 + lane * 22) + "px";
+      var tip = document.createElement("div");
+      tip.className = "tip";
+      tip.textContent = e.text.split("\n")[0];
+      el.appendChild(tip);
+      el.addEventListener("click", function () { select(e); });
+      canvas.appendChild(el);
+    });
+  }
+
+  function row(dl, k, v) {
+    var dt = document.createElement("dt"); dt.textContent = k;
+    var dd = document.createElement("dd"); dd.textContent = v;
+    dl.appendChild(dt); dl.appendChild(dd);
+  }
+
+  function select(e) {
+    selected = e;
+    var d = new Date(e.t);
+    detail.innerHTML = "";
+    var h = document.createElement("h2");
+    h.textContent = fmtDate(d) + (e.approx ? " (time of day unknown)" : " " + fmtTime(d));
+    detail.appendChild(h);
+    var dl = document.createElement("dl");
+    row(dl, "Host", e.host || "unknown");
+    row(dl, "Type", e.type || "unknown");
+    row(dl, "Medium", e.medium || "unknown");
+    row(dl, "Entry id", e.id || "none");
+    row(dl, "Source", e.source);
+    if (e.approx) row(dl, "Position", "This entry has no timestamp; it is placed by its order within the day.");
+    detail.appendChild(dl);
+    var pre = document.createElement("pre");
+    pre.textContent = e.text;
+    detail.appendChild(pre);
+    var left = viewport.scrollLeft;
+    render();
+    viewport.scrollLeft = left;
+  }
+
+  function setPph(p) {
+    var centre = viewport.scrollLeft + viewport.clientWidth / 2;
+    var centreT = origin + (centre - 20) / pph * HOUR;
+    pph = Math.min(MAX_PPH, Math.max(MIN_PPH, p));
+    slider.value = pphToSlider(pph);
+    render();
+    viewport.scrollLeft = xOf(centreT) - viewport.clientWidth / 2;
+  }
+
+  slider.addEventListener("input", function () { setPph(sliderToPph(+slider.value)); });
+  Array.prototype.forEach.call(document.querySelectorAll("#presets button[data-hours]"), function (b) {
+    b.addEventListener("click", function () { setPph(viewport.clientWidth / +b.dataset.hours); });
+  });
+  document.getElementById("fit").addEventListener("click", function () {
+    var span = Math.max(1, (last - origin) / HOUR);
+    setPph((viewport.clientWidth - 60) / span);
+    viewport.scrollLeft = 0;
+  });
+  viewport.addEventListener("wheel", function (ev) {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    setPph(pph * (ev.deltaY < 0 ? 1.25 : 0.8));
+  }, { passive: false });
+  window.addEventListener("resize", render);
+
+  slider.value = pphToSlider(pph);
+  render();
+  if (events.length) viewport.scrollLeft = Math.max(0, xOf(end) - viewport.clientWidth + 80);
+})();
+</script>
+</body>
+</html>

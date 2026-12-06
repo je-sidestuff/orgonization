@@ -22,6 +22,7 @@ type builtinDirectiveTriggerClasses struct {
 	matchCommandToken DirectiveTriggerClass
 	dayChanged        DirectiveTriggerClass
 	everyTick         DirectiveTriggerClass
+	matchFileChanged  DirectiveTriggerClass
 }
 
 var builtinDirectiveTriggerClassesInstance = &builtinDirectiveTriggerClasses{
@@ -47,6 +48,18 @@ var builtinDirectiveTriggerClassesInstance = &builtinDirectiveTriggerClasses{
 			NamedFile,
 		},
 	},
+	matchFileChanged: DirectiveTriggerClass{
+		Name: "MatchFileChanged",
+		AllowedArgs: []DirectiveTriggerArg{
+			FilePattern,
+		},
+		Inputs: []DirectiveTriggerCondition{
+			FileChanged,
+		},
+		Outputs: []DirectiveTriggerTarget{
+			MatchedFile,
+		},
+	},
 	everyTick: DirectiveTriggerClass{
 		Name:        "AlwaysExecute",
 		AllowedArgs: []DirectiveTriggerArg{},
@@ -64,6 +77,7 @@ type builtinDirectiveActionClasses struct {
 	archiveFileWithDate        DirectiveActionClass
 	ensureWeeklyNote           DirectiveActionClass
 	injectInbox                DirectiveActionClass
+	renderTimeline             DirectiveActionClass
 }
 
 var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
@@ -104,6 +118,21 @@ var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
 			CreateWeeklyNote,
 		},
 	},
+	renderTimeline: DirectiveActionClass{
+		Name: "RenderTimelineHtml",
+		AllowedArgs: []DirectiveActionArg{
+			SourcePattern,
+			DestinationDir,
+			TargetFile,
+			TemplateFile,
+		},
+		Targets: []DirectiveTriggerTarget{
+			NamedFile,
+		},
+		Effects: []DirectiveActionEffect{
+			RenderTimeline,
+		},
+	},
 	injectInbox: DirectiveActionClass{
 		Name: "InjectInboxIntoWeeklyNote",
 		AllowedArgs: []DirectiveActionArg{
@@ -142,6 +171,7 @@ type builtinDirectives struct {
 	rawInputRotation     DirectiveConfiguration
 	weeklyNoteCreation   DirectiveConfiguration
 	inboxInjection       DirectiveConfiguration
+	timelineView         DirectiveConfiguration
 }
 
 var builtinDirectivesInstance = &builtinDirectives{
@@ -255,6 +285,35 @@ var builtinDirectivesInstance = &builtinDirectives{
 			},
 		},
 	},
+	// When any rotated raw input file changes, every structured note in them is rendered into a
+	// self-contained HTML timeline in the notes repository.
+	timelineView: DirectiveConfiguration{
+		Name: "NotesTimelineView",
+		DirectiveActions: []DirectiveAction{
+			{
+				Name:  "RenderNotesTimeline",
+				Class: builtinDirectiveActionClassesInstance.renderTimeline,
+				Args: map[DirectiveActionArg]string{
+					SourcePattern:  RawInputWithDatePattern,
+					DestinationDir: TimelineDir,
+					TargetFile:     TimelineFile,
+				},
+			},
+		},
+		DirectiveTriggers: []DirectiveTrigger{
+			{
+				Name:  "MatchRawInputWithDateChanged",
+				Class: builtinDirectiveTriggerClassesInstance.matchFileChanged,
+				Args: map[DirectiveTriggerArg]string{
+					FilePattern: RawInputWithDatePattern,
+				},
+			},
+		},
+	},
+}
+
+func GetNotesTimelineViewDirective() DirectiveConfiguration {
+	return builtinDirectivesInstance.timelineView
 }
 
 func GetInboxInjectionDirective() DirectiveConfiguration {
@@ -280,5 +339,6 @@ func GetDefaultTemplateDirectives() []DirectiveConfiguration {
 		builtinDirectivesInstance.statusDirective,
 		builtinDirectivesInstance.rawInputRotation,
 		builtinDirectivesInstance.weeklyNoteCreation,
-		builtinDirectivesInstance.inboxInjection}
+		builtinDirectivesInstance.inboxInjection,
+		builtinDirectivesInstance.timelineView}
 }

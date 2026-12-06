@@ -98,6 +98,11 @@ const (
 	DestinationDir
 	// SectionTitle is the title of the subsection an action writes into.
 	SectionTitle
+	// SourcePattern is a regular expression, matched against paths relative to each of the input
+	// and output folders, selecting the files an action reads from.
+	SourcePattern
+	// TemplateFile is an optional template, relative to the notes root, replacing the built-in one.
+	TemplateFile
 )
 
 type DirectiveActionEffect int
@@ -115,6 +120,9 @@ const (
 	// InjectIntoDaySection copies not-yet-injected text from dated raw input files into the
 	// matching day's section of the weekly note, and marks the files so it happens once.
 	InjectIntoDaySection
+	// RenderTimeline renders all structured notes of the files matching SourcePattern into a
+	// self-contained HTML timeline in DestinationDir, named by TargetFile.
+	RenderTimeline
 )
 
 type DirectiveTriggerClass struct {
@@ -136,6 +144,9 @@ const (
 	OnlyOnTick DirectiveTriggerArg = iota + 1
 	AlwaysLog
 	Pattern
+	// FilePattern is a regular expression matched against file paths relative to each of the
+	// input and output folders.
+	FilePattern
 )
 
 type DirectiveTriggerCondition int
@@ -246,6 +257,8 @@ func effectToString(effect DirectiveActionEffect) string {
 		return "CreateWeeklyNote"
 	case InjectIntoDaySection:
 		return "InjectIntoDaySection"
+	case RenderTimeline:
+		return "RenderTimeline"
 	default:
 		return fmt.Sprintf("Unknown(%d)", effect)
 	}
@@ -265,6 +278,10 @@ func argToString(arg DirectiveActionArg) string {
 		return "DestinationDir"
 	case SectionTitle:
 		return "SectionTitle"
+	case SourcePattern:
+		return "SourcePattern"
+	case TemplateFile:
+		return "TemplateFile"
 	default:
 		return fmt.Sprintf("Unknown(%d)", arg)
 	}
@@ -278,6 +295,8 @@ func triggerArgToString(arg DirectiveTriggerArg) string {
 		return "AlwaysLog"
 	case Pattern:
 		return "Pattern"
+	case FilePattern:
+		return "FilePattern"
 	default:
 		return fmt.Sprintf("Unknown(%d)", arg)
 	}

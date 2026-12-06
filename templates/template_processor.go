@@ -58,6 +58,10 @@ type templateProcessor struct {
 	notesRootPath             string
 	now                       func() time.Time
 	lastTickDay               string
+	// fileFingerprints holds, per directive, the fingerprint of the matched files when it last
+	// acted on them; pendingFingerprints the one seen this tick.
+	fileFingerprints          map[string]string
+	pendingFingerprints       map[string]string
 }
 
 type MappedToken struct {
@@ -228,6 +232,20 @@ func (tp *templateProcessor) Tick() error {
 				tp.logger.Debug("Directive triggered", slog.String("name", directive.Name))
 			}
 
+			// If the trigger is type MatchFileChanged then it triggers when any file matching its
+			// pattern is new or changed since the directive last acted on the matching files
+			if trigger.Class.Name == "MatchFileChanged" {
+				changed, err := tp.matchedFilesChanged(directive.Name, trigger.Args[FilePattern])
+				if err != nil {
+					tp.logger.Error("Error checking files", slog.String("error", err.Error()))
+					return err
+				}
+				if changed {
+					directiveTriggered = true
+					tp.logger.Debug("Directive triggered", slog.String("name", directive.Name))
+				}
+			}
+
 			// If the trigger is type MatchCommandToken then we will consider the
 			// trigger to be triggered if we have a match in the map
 			if trigger.Class.Name == "MatchCommandToken" {
@@ -276,6 +294,13 @@ func (tp *templateProcessor) Tick() error {
 						if err := tp.injectInboxIntoWeeklyNotes(action.Args[TargetFile],
 							action.Args[DestinationDir], action.Args[SectionTitle]); err != nil {
 							tp.logger.Error("Error injecting inbox", slog.String("error", err.Error()))
+							return err
+						}
+					}
+					if target == NamedFile && slices.Contains(action.Class.Effects, RenderTimeline) {
+						if err := tp.renderTimeline(directive.Name, action.Args[SourcePattern],
+							action.Args[DestinationDir], action.Args[TargetFile], action.Args[TemplateFile]); err != nil {
+							tp.logger.Error("Error rendering timeline", slog.String("error", err.Error()))
 							return err
 						}
 					}
