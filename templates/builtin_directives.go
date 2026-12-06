@@ -78,6 +78,7 @@ type builtinDirectiveActionClasses struct {
 	ensureWeeklyNote           DirectiveActionClass
 	injectInbox                DirectiveActionClass
 	renderTimeline             DirectiveActionClass
+	seedSampleNotes            DirectiveActionClass
 }
 
 var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
@@ -133,6 +134,19 @@ var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
 			RenderTimeline,
 		},
 	},
+	seedSampleNotes: DirectiveActionClass{
+		Name: "SeedSampleNotes",
+		AllowedArgs: []DirectiveActionArg{
+			SourcePattern,
+			TargetFile,
+		},
+		Targets: []DirectiveTriggerTarget{
+			NamedFile,
+		},
+		Effects: []DirectiveActionEffect{
+			SeedSampleNotes,
+		},
+	},
 	injectInbox: DirectiveActionClass{
 		Name: "InjectInboxIntoWeeklyNote",
 		AllowedArgs: []DirectiveActionArg{
@@ -172,6 +186,7 @@ type builtinDirectives struct {
 	weeklyNoteCreation   DirectiveConfiguration
 	inboxInjection       DirectiveConfiguration
 	timelineView         DirectiveConfiguration
+	sampleNotesSeed      DirectiveConfiguration
 }
 
 var builtinDirectivesInstance = &builtinDirectives{
@@ -310,9 +325,35 @@ var builtinDirectivesInstance = &builtinDirectives{
 			},
 		},
 	},
+	// While there is no dated raw input file at all, a sample one from two days ago is written,
+	// holding fake example notes (which say so), so the timeline has something to show.
+	sampleNotesSeed: DirectiveConfiguration{
+		Name: "SampleNotesSeed",
+		DirectiveActions: []DirectiveAction{
+			{
+				Name:  "SeedSampleRawInput",
+				Class: builtinDirectiveActionClassesInstance.seedSampleNotes,
+				Args: map[DirectiveActionArg]string{
+					SourcePattern: RawInputWithDatePattern,
+					TargetFile:    InboxDir,
+				},
+			},
+		},
+		DirectiveTriggers: []DirectiveTrigger{
+			{
+				Name:  "EveryTick",
+				Class: builtinDirectiveTriggerClassesInstance.everyTick,
+				Args:  map[DirectiveTriggerArg]string{},
+			},
+		},
+	},
 }
 
-func GetNotesTimelineViewDirective() DirectiveConfiguration {
+func GetSampleNotesSeedDirective() DirectiveConfiguration {
+	return builtinDirectivesInstance.sampleNotesSeed
+}
+
+func GetNotesTimelineViewDirective()DirectiveConfiguration {
 	return builtinDirectivesInstance.timelineView
 }
 
@@ -339,6 +380,7 @@ func GetDefaultTemplateDirectives() []DirectiveConfiguration {
 		builtinDirectivesInstance.statusDirective,
 		builtinDirectivesInstance.rawInputRotation,
 		builtinDirectivesInstance.weeklyNoteCreation,
+		builtinDirectivesInstance.sampleNotesSeed,
 		builtinDirectivesInstance.inboxInjection,
 		builtinDirectivesInstance.timelineView}
 }

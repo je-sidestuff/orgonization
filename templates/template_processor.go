@@ -304,6 +304,12 @@ func (tp *templateProcessor) Tick() error {
 							return err
 						}
 					}
+					if target == NamedFile && slices.Contains(action.Class.Effects, SeedSampleNotes) {
+						if err := tp.seedSampleNotes(action.Args[TargetFile], action.Args[SourcePattern]); err != nil {
+							tp.logger.Error("Error seeding sample notes", slog.String("error", err.Error()))
+							return err
+						}
+					}
 					if target == NamedFile && slices.Contains(action.Class.Effects, CreateWeeklyNote) {
 						if err := tp.ensureWeeklyNote(action.Args[TargetFile]); err != nil {
 							tp.logger.Error("Error creating weekly note", slog.String("error", err.Error()))

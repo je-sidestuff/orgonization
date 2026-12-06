@@ -123,6 +123,9 @@ const (
 	// RenderTimeline renders all structured notes of the files matching SourcePattern into a
 	// self-contained HTML timeline in DestinationDir, named by TargetFile.
 	RenderTimeline
+	// SeedSampleNotes writes a sample dated raw input file of fake example notes into the inbox
+	// when no file matching SourcePattern exists yet.
+	SeedSampleNotes
 )
 
 type DirectiveTriggerClass struct {
@@ -259,6 +262,8 @@ func effectToString(effect DirectiveActionEffect) string {
 		return "InjectIntoDaySection"
 	case RenderTimeline:
 		return "RenderTimeline"
+	case SeedSampleNotes:
+		return "SeedSampleNotes"
 	default:
 		return fmt.Sprintf("Unknown(%d)", effect)
 	}

@@ -30,7 +30,7 @@ const (
 	// RawInputWithDatePattern matches rotated raw input files (relative to an input/output folder).
 	RawInputWithDatePattern = `^collection/inbox/raw_input_\d{4}-\d{2}-\d{2}\.txt$`
 	// TimelineDir is where the timeline is written, relative to the notes root.
-	TimelineDir = "collection/timeline"
+	TimelineDir = "view/timeline"
 	// TimelineFile is the name of the rendered timeline.
 	TimelineFile = "timeline.html"
 )
