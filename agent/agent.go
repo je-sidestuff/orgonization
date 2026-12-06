@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/je-sidestuff/orgonization/templates"
@@ -13,6 +14,46 @@ import (
 
 // StatusFile is written under the working directory on every pass, so it is easy to see the agent is alive.
 const StatusFile = ".orgonization/status"
+
+// RawInputFile is the inbox file (under the working directory) that collects raw input during a day.
+// When a pass finds the day has changed since the previous pass it is renamed to raw_input_<date>.txt,
+// where <date> (2006-01-02) is the day the input was collected.
+const RawInputFile = "collection/inbox/raw_input.txt"
+
+// rotateRawInput archives RawInputFile as raw_input_<prev date>.txt if the previous pass (read from the
+// status file) was on an earlier calendar day than now. Nothing is overwritten: if the archive name is taken
+// the file is left in place. It is a no-op without a status file, an inbox file, or a day change.
+func rotateRawInput(dir string, now time.Time) error {
+	data, err := os.ReadFile(filepath.Join(dir, StatusFile))
+	if err != nil {
+		return nil
+	}
+	var prev time.Time
+	for _, l := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(l, "last pass: "); ok {
+			prev, err = time.Parse(time.RFC3339, strings.TrimSpace(v))
+			if err != nil {
+				return nil
+			}
+		}
+	}
+	if prev.IsZero() {
+		return nil
+	}
+	prev = prev.In(now.Location())
+	if !prev.Before(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())) {
+		return nil
+	}
+	src := filepath.Join(dir, RawInputFile)
+	if _, err := os.Stat(src); err != nil {
+		return nil
+	}
+	dst := filepath.Join(filepath.Dir(src), "raw_input_"+prev.Format("2006-01-02")+".txt")
+	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	return os.Rename(src, dst)
+}
 
 // Pass does one round of work in dir: it makes sure dir exists, makes sure this week's note
 // (weekly/<ISO year>-W<ISO week>.md) exists, filled from the builtin weekly template, and
@@ -31,6 +72,9 @@ func Pass(dir string, now time.Time) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
+	if err := rotateRawInput(dir, now); err != nil {
+		return "", err
+	}
 	status := filepath.Join(dir, StatusFile)
 	if err := os.MkdirAll(filepath.Dir(status), 0o755); err != nil {
 		return "", err
@@ -44,12 +88,24 @@ func Run(ctx context.Context, dir string, interval time.Duration, logf func(form
 	logf("orgonization agent working on %s (every %s)", dir, interval)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var lastNote string
+	failing := false
 	for {
 		note, err := Pass(dir, time.Now())
 		if err != nil {
-			logf("pass failed: %v", err)
+			if !failing { // log when failure starts, not on every repeat
+				logf("pass failed: %v", err)
+			}
+			failing = true
 		} else {
-			logf("pass done, week note %s", note)
+			if failing {
+				logf("pass recovered")
+			}
+			if note != lastNote { // first pass, or the week rolled over
+				logf("pass done, week note %s", note)
+			}
+			failing = false
+			lastNote = note
 		}
 		select {
 		case <-ctx.Done():
