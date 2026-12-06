@@ -30,7 +30,7 @@ func setupTimeline(t *testing.T) (dir, out, inbox string, tp *templateProcessor)
 func TestTimelineRenderedFromDatedRawInput(t *testing.T) {
 	dir, out, _, tp := setupTimeline(t)
 
-	// Today's (undated) raw input is not part of the timeline.
+	// Today's (undated) raw input is part of the timeline too.
 	if err := os.WriteFile(filepath.Join(dir, RawInputFile), []byte("today only\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestTimelineRenderedFromDatedRawInput(t *testing.T) {
 			t.Errorf("timeline lacks %q", want)
 		}
 	}
-	if strings.Contains(html, "today only") || strings.Contains(html, timelineEventsPlaceholder) {
+	if !strings.Contains(html, "today only") || strings.Contains(html, timelineEventsPlaceholder) {
 		t.Errorf("timeline has unexpected content")
 	}
 }

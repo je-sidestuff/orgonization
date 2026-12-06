@@ -310,6 +310,12 @@ func (tp *templateProcessor) Tick() error {
 							return err
 						}
 					}
+					if target == NamedFile && slices.Contains(action.Class.Effects, RecordFileEntries) {
+						if err := tp.recordFileEntries(directive.Name, action.Args[SourcePattern], action.Args[TargetFile]); err != nil {
+							tp.logger.Error("Error recording file entries", slog.String("error", err.Error()))
+							return err
+						}
+					}
 					if target == NamedFile && slices.Contains(action.Class.Effects, CreateWeeklyNote) {
 						if err := tp.ensureWeeklyNote(action.Args[TargetFile]); err != nil {
 							tp.logger.Error("Error creating weekly note", slog.String("error", err.Error()))

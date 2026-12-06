@@ -79,6 +79,7 @@ type builtinDirectiveActionClasses struct {
 	injectInbox                DirectiveActionClass
 	renderTimeline             DirectiveActionClass
 	seedSampleNotes            DirectiveActionClass
+	recordFileEntries          DirectiveActionClass
 }
 
 var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
@@ -147,6 +148,19 @@ var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
 			SeedSampleNotes,
 		},
 	},
+	recordFileEntries: DirectiveActionClass{
+		Name: "RecordFileEntries",
+		AllowedArgs: []DirectiveActionArg{
+			SourcePattern,
+			TargetFile,
+		},
+		Targets: []DirectiveTriggerTarget{
+			NamedFile,
+		},
+		Effects: []DirectiveActionEffect{
+			RecordFileEntries,
+		},
+	},
 	injectInbox: DirectiveActionClass{
 		Name: "InjectInboxIntoWeeklyNote",
 		AllowedArgs: []DirectiveActionArg{
@@ -187,6 +201,7 @@ type builtinDirectives struct {
 	inboxInjection       DirectiveConfiguration
 	timelineView         DirectiveConfiguration
 	sampleNotesSeed      DirectiveConfiguration
+	fileEntries          DirectiveConfiguration
 }
 
 var builtinDirectivesInstance = &builtinDirectives{
@@ -309,7 +324,7 @@ var builtinDirectivesInstance = &builtinDirectives{
 				Name:  "RenderNotesTimeline",
 				Class: builtinDirectiveActionClassesInstance.renderTimeline,
 				Args: map[DirectiveActionArg]string{
-					SourcePattern:  RawInputWithDatePattern,
+					SourcePattern:  TimelineSourcePattern,
 					DestinationDir: TimelineDir,
 					TargetFile:     TimelineFile,
 				},
@@ -317,10 +332,10 @@ var builtinDirectivesInstance = &builtinDirectives{
 		},
 		DirectiveTriggers: []DirectiveTrigger{
 			{
-				Name:  "MatchRawInputWithDateChanged",
+				Name:  "MatchRawInputChanged",
 				Class: builtinDirectiveTriggerClassesInstance.matchFileChanged,
 				Args: map[DirectiveTriggerArg]string{
-					FilePattern: RawInputWithDatePattern,
+					FilePattern: TimelineSourcePattern,
 				},
 			},
 		},
@@ -347,6 +362,34 @@ var builtinDirectivesInstance = &builtinDirectives{
 			},
 		},
 	},
+	// When any file in projects, areas, references or resources changes, an 'entry' record
+	// (timestamp, path and hash of the file) is appended to the current raw input.
+	fileEntries: DirectiveConfiguration{
+		Name: "FileEntryRecording",
+		DirectiveActions: []DirectiveAction{
+			{
+				Name:  "RecordFileEntries",
+				Class: builtinDirectiveActionClassesInstance.recordFileEntries,
+				Args: map[DirectiveActionArg]string{
+					SourcePattern: WatchedFilesPattern,
+					TargetFile:    RawInputFile,
+				},
+			},
+		},
+		DirectiveTriggers: []DirectiveTrigger{
+			{
+				Name:  "MatchWatchedFileChanged",
+				Class: builtinDirectiveTriggerClassesInstance.matchFileChanged,
+				Args: map[DirectiveTriggerArg]string{
+					FilePattern: WatchedFilesPattern,
+				},
+			},
+		},
+	},
+}
+
+func GetFileEntryRecordingDirective() DirectiveConfiguration {
+	return builtinDirectivesInstance.fileEntries
 }
 
 func GetSampleNotesSeedDirective() DirectiveConfiguration {
@@ -381,6 +424,7 @@ func GetDefaultTemplateDirectives() []DirectiveConfiguration {
 		builtinDirectivesInstance.rawInputRotation,
 		builtinDirectivesInstance.weeklyNoteCreation,
 		builtinDirectivesInstance.sampleNotesSeed,
+		builtinDirectivesInstance.fileEntries,
 		builtinDirectivesInstance.inboxInjection,
 		builtinDirectivesInstance.timelineView}
 }

@@ -45,6 +45,8 @@ type inboxEntry struct {
 	markerAt   int // index in the file's lines at which a new marker is inserted
 	injected   bool
 	hasContent bool
+	// skip marks entries which are not notes (type 'entry'): they are never injected.
+	skip bool
 }
 
 // recordOf returns the "record" field of a line that is a JSON object, or "".
@@ -59,6 +61,19 @@ func recordOf(line string) string {
 	}
 	rec, _ := obj["record"].(string)
 	return rec
+}
+
+// headerType returns the "type" field of a header record line, or "".
+func headerType(line string) string {
+	if recordOf(line) != "header" {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &obj); err != nil {
+		return ""
+	}
+	t, _ := obj["type"].(string)
+	return t
 }
 
 func isInjectionMarker(line string) bool {
@@ -79,6 +94,9 @@ func buildInboxEntry(lines []string, from, to int) inboxEntry {
 		m--
 	}
 	e := inboxEntry{markerAt: to}
+	if from > 0 && headerType(lines[from-1]) == entryType {
+		e.skip = true
+	}
 	for _, l := range lines[m:to] {
 		if isInjectionMarker(l) {
 			e.injected = true
@@ -200,7 +218,7 @@ func (tp *templateProcessor) injectInboxFile(path string, day time.Time, destDir
 	var pending []inboxEntry
 	var texts []string
 	for _, e := range parseInboxEntries(lines) {
-		if e.injected {
+		if e.injected || e.skip {
 			continue
 		}
 		pending = append(pending, e)

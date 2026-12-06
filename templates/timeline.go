@@ -29,6 +29,9 @@ const (
 	timelineEventsPlaceholder = "{{EVENTS_JSON}}"
 	// RawInputWithDatePattern matches rotated raw input files (relative to an input/output folder).
 	RawInputWithDatePattern = `^collection/inbox/raw_input_\d{4}-\d{2}-\d{2}\.txt$`
+	// TimelineSourcePattern matches the raw input the timeline is built from: the current raw
+	// input file and the rotated, dated ones.
+	TimelineSourcePattern = `^collection/inbox/raw_input(_\d{4}-\d{2}-\d{2})?\.txt$`
 	// TimelineDir is where the timeline is written, relative to the notes root.
 	TimelineDir = "view/timeline"
 	// TimelineFile is the name of the rendered timeline.
@@ -47,6 +50,9 @@ type timelineEvent struct {
 	// Approx is set when the entry had no timestamp: it is placed at its day, in order.
 	Approx bool   `json:"approx"`
 	Source string `json:"source"`
+	// Path and Hash are set on 'entry' events: the file that changed and its content hash.
+	Path string `json:"path,omitempty"`
+	Hash string `json:"hash,omitempty"`
 }
 
 type timelineData struct {
@@ -156,7 +162,8 @@ func parseTimelineFile(content, source string, day time.Time) []timelineEvent {
 		}
 		str := func(k string) string { s, _ := header[k].(string); return s }
 		ev := timelineEvent{ID: str("id"), Host: str("host"), Type: str("type"),
-			Medium: str("medium"), Text: body, Source: source}
+			Medium: str("medium"), Text: body, Source: source,
+			Path: str("path"), Hash: str("hash")}
 		for _, k := range []string{"time", "timestamp", "at"} {
 			if t, err := time.Parse(time.RFC3339, str(k)); err == nil {
 				ev.Time = t.Format(time.RFC3339)

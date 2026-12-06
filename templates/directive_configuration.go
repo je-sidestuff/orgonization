@@ -126,6 +126,9 @@ const (
 	// SeedSampleNotes writes a sample dated raw input file of fake example notes into the inbox
 	// when no file matching SourcePattern exists yet.
 	SeedSampleNotes
+	// RecordFileEntries appends an 'entry' record to the target raw input file for each file
+	// matching SourcePattern whose hash differs from the last one recorded.
+	RecordFileEntries
 )
 
 type DirectiveTriggerClass struct {
@@ -264,6 +267,8 @@ func effectToString(effect DirectiveActionEffect) string {
 		return "RenderTimeline"
 	case SeedSampleNotes:
 		return "SeedSampleNotes"
+	case RecordFileEntries:
+		return "RecordFileEntries"
 	default:
 		return fmt.Sprintf("Unknown(%d)", effect)
 	}
