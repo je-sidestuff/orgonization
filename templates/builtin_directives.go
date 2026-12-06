@@ -5,11 +5,18 @@ import (
 	"time"
 )
 
-// RawInputFile is the inbox file, relative to the input/output folders, that collects raw input
-// during a day.
-const WeeklyNotesDir = "collection/weekly-notes"
-
-// RawInputFile = "collection/inbox/raw_input.txt"
+const (
+	// RawInputFile is the inbox file, relative to the input/output folders, that collects raw
+	// input during a day.
+	RawInputFile = "collection/inbox/raw_input.txt"
+	// InboxDir is the inbox directory, relative to the input/output folders. Rotated raw input
+	// (raw_input_<date>.txt) is found here.
+	InboxDir = "collection/inbox"
+	// WeeklyNotesDir is where weekly notes live, relative to the notes root.
+	WeeklyNotesDir = "collection/weekly-notes"
+	// InboxSectionTitle is the subsection of a day in a weekly note that receives inbox text.
+	InboxSectionTitle = "From Inbox"
+)
 
 type builtinDirectiveTriggerClasses struct {
 	matchCommandToken DirectiveTriggerClass
@@ -56,6 +63,7 @@ type builtinDirectiveActionClasses struct {
 	replaceTokenWithFuncResult DirectiveActionClass
 	archiveFileWithDate        DirectiveActionClass
 	ensureWeeklyNote           DirectiveActionClass
+	injectInbox                DirectiveActionClass
 }
 
 var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
@@ -96,6 +104,20 @@ var builtinDirectiveActionClassesInstance = &builtinDirectiveActionClasses{
 			CreateWeeklyNote,
 		},
 	},
+	injectInbox: DirectiveActionClass{
+		Name: "InjectInboxIntoWeeklyNote",
+		AllowedArgs: []DirectiveActionArg{
+			TargetFile,
+			DestinationDir,
+			SectionTitle,
+		},
+		Targets: []DirectiveTriggerTarget{
+			NamedFile,
+		},
+		Effects: []DirectiveActionEffect{
+			InjectIntoDaySection,
+		},
+	},
 }
 
 func GetStatusResult(args []string) (string, error) {
@@ -119,6 +141,7 @@ type builtinDirectives struct {
 	statusDirective      DirectiveConfiguration
 	rawInputRotation     DirectiveConfiguration
 	weeklyNoteCreation   DirectiveConfiguration
+	inboxInjection       DirectiveConfiguration
 }
 
 var builtinDirectivesInstance = &builtinDirectives{
@@ -208,6 +231,34 @@ var builtinDirectivesInstance = &builtinDirectives{
 			},
 		},
 	},
+	// Rotated raw input (raw_input_<date>.txt) is copied into that day's section of the weekly
+	// note, under a "From Inbox" subsection. Each entry is marked with an injection blob so it
+	// is only injected once.
+	inboxInjection: DirectiveConfiguration{
+		Name: "InboxInjection",
+		DirectiveActions: []DirectiveAction{
+			{
+				Name:  "InjectRotatedInbox",
+				Class: builtinDirectiveActionClassesInstance.injectInbox,
+				Args: map[DirectiveActionArg]string{
+					TargetFile:     InboxDir,
+					DestinationDir: WeeklyNotesDir,
+					SectionTitle:   InboxSectionTitle,
+				},
+			},
+		},
+		DirectiveTriggers: []DirectiveTrigger{
+			{
+				Name:  "EveryTick",
+				Class: builtinDirectiveTriggerClassesInstance.everyTick,
+				Args:  map[DirectiveTriggerArg]string{},
+			},
+		},
+	},
+}
+
+func GetInboxInjectionDirective() DirectiveConfiguration {
+	return builtinDirectivesInstance.inboxInjection
 }
 
 func GetWeeklyNoteCreationDirective() DirectiveConfiguration {
@@ -228,5 +279,6 @@ func GetDefaultTemplateDirectives() []DirectiveConfiguration {
 		builtinDirectivesInstance.weeklyNotesDirective,
 		builtinDirectivesInstance.statusDirective,
 		builtinDirectivesInstance.rawInputRotation,
-		builtinDirectivesInstance.weeklyNoteCreation}
+		builtinDirectivesInstance.weeklyNoteCreation,
+		builtinDirectivesInstance.inboxInjection}
 }

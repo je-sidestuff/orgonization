@@ -272,6 +272,13 @@ func (tp *templateProcessor) Tick() error {
 							return err
 						}
 					}
+					if target == NamedFile && slices.Contains(action.Class.Effects, InjectIntoDaySection) {
+						if err := tp.injectInboxIntoWeeklyNotes(action.Args[TargetFile],
+							action.Args[DestinationDir], action.Args[SectionTitle]); err != nil {
+							tp.logger.Error("Error injecting inbox", slog.String("error", err.Error()))
+							return err
+						}
+					}
 					if target == NamedFile && slices.Contains(action.Class.Effects, CreateWeeklyNote) {
 						if err := tp.ensureWeeklyNote(action.Args[TargetFile]); err != nil {
 							tp.logger.Error("Error creating weekly note", slog.String("error", err.Error()))

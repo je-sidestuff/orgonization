@@ -18,19 +18,7 @@ func PrintWeekdays(date time.Time) (string, error) {
 	date = date.AddDate(0, 0, -offsetDays)
 
 	for i := 0; i < 7; i++ {
-		day := date.Day()
-		var suffix string
-		switch day {
-		case 1, 21, 31:
-			suffix = "st"
-		case 2, 22:
-			suffix = "nd"
-		case 3, 23:
-			suffix = "rd"
-		default:
-			suffix = "th"
-		}
-		result.WriteString(date.Format("Monday, Jan 2") + suffix + ":")
+		result.WriteString(dayHeading(date))
 		date = date.AddDate(0, 0, 1)
 
 		// Add dividers if this is not the last day
@@ -41,4 +29,20 @@ func PrintWeekdays(date time.Time) (string, error) {
 		}
 	}
 	return result.String(), nil
+}
+
+// dayHeading is the heading line of a date's section in a weekly note, e.g. "Monday, Dec 7th:".
+func dayHeading(date time.Time) string {
+	var suffix string
+	switch date.Day() {
+	case 1, 21, 31:
+		suffix = "st"
+	case 2, 22:
+		suffix = "nd"
+	case 3, 23:
+		suffix = "rd"
+	default:
+		suffix = "th"
+	}
+	return date.Format("Monday, Jan 2") + suffix + ":"
 }

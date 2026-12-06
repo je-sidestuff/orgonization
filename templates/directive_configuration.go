@@ -94,6 +94,10 @@ const (
 	// TargetFile is a file path, relative to each of the filesystem configuration's input and
 	// output folders, which the action operates on.
 	TargetFile
+	// DestinationDir is a directory, relative to the notes root, which the action writes into.
+	DestinationDir
+	// SectionTitle is the title of the subsection an action writes into.
+	SectionTitle
 )
 
 type DirectiveActionEffect int
@@ -108,6 +112,9 @@ const (
 	// CreateWeeklyNote creates the current week's note file (<year>-W<week>.md) in the target
 	// directory of the notes repository if it does not yet exist.
 	CreateWeeklyNote
+	// InjectIntoDaySection copies not-yet-injected text from dated raw input files into the
+	// matching day's section of the weekly note, and marks the files so it happens once.
+	InjectIntoDaySection
 )
 
 type DirectiveTriggerClass struct {
@@ -235,6 +242,10 @@ func effectToString(effect DirectiveActionEffect) string {
 		return "AppendLinesToFile"
 	case ArchiveFileWithDate:
 		return "ArchiveFileWithDate"
+	case CreateWeeklyNote:
+		return "CreateWeeklyNote"
+	case InjectIntoDaySection:
+		return "InjectIntoDaySection"
 	default:
 		return fmt.Sprintf("Unknown(%d)", effect)
 	}
@@ -250,6 +261,10 @@ func argToString(arg DirectiveActionArg) string {
 		return "PassArg"
 	case TargetFile:
 		return "TargetFile"
+	case DestinationDir:
+		return "DestinationDir"
+	case SectionTitle:
+		return "SectionTitle"
 	default:
 		return fmt.Sprintf("Unknown(%d)", arg)
 	}
