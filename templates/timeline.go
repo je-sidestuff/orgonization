@@ -69,6 +69,12 @@ func (tp *templateProcessor) matchingFiles(pattern *regexp.Regexp) map[string]st
 			if err != nil {
 				return nil
 			}
+			if shouldIgnoreName(d.Name()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
 				if path != folder && strings.HasPrefix(d.Name(), ".") {
 					return filepath.SkipDir

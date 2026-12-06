@@ -265,8 +265,14 @@ func main() {
 	var agentDir string
 	agentCmd.StringVar(&agentDir, "dir", "", "Directory to organize (default: $"+dirEnvVar+", else the default ~/.orgo and ~/notes)")
 
+	includeGitUsage := "Include '.git' directories, which are ignored by default (or set $" + templates.IncludeGitEnvVar + "=true)"
+	var includeGit bool
+	templateCmd.BoolVar(&includeGit, "include-git", false, includeGitUsage)
+	agentCmd.BoolVar(&includeGit, "include-git", false, includeGitUsage)
+
 	// Define server subcommand and its flags
 	serverCmd := flag.NewFlagSet("server", flag.ExitOnError)
+	serverCmd.BoolVar(&includeGit, "include-git", false, includeGitUsage)
 	serverCmd.StringVar(&logLevel, "log-level", "info", "set log level (debug, info, warn, error)")
 
 	// Get the subcommand before parsing flags
@@ -283,6 +289,10 @@ func main() {
 		if err := templateCmd.Parse(os.Args[2:]); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
+		}
+
+		if includeGit {
+			templates.SetIncludeGitDirs(true)
 		}
 
 		// Configure log level after parsing flags
@@ -304,6 +314,10 @@ func main() {
 			os.Exit(1)
 		}
 
+		if includeGit {
+			templates.SetIncludeGitDirs(true)
+		}
+
 		// Configure log level after parsing flags
 		level := configureLogLevel(logLevel)
 
@@ -313,6 +327,10 @@ func main() {
 		if err := serverCmd.Parse(os.Args[2:]); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
+		}
+
+		if includeGit {
+			templates.SetIncludeGitDirs(true)
 		}
 
 		// Configure log level after parsing flags

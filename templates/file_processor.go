@@ -163,6 +163,13 @@ func (fp *fileProcessor) walkDirCallback(path string, info os.FileInfo, err erro
 		return nil
 	}
 
+	if shouldIgnoreName(info.Name()) {
+		if info.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	}
+
 	fileInfo, ok := fp.initialFiles[path]
 
 	if !ok { // New file detected
