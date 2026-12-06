@@ -1,60 +1,203 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
-	"os/signal"
-	"path/filepath"
-	"syscall"
 	"time"
 
-	"github.com/je-sidestuff/orgonization/agent"
+	"github.com/je-sidestuff/orgonization/server"
+
 	"github.com/je-sidestuff/orgonization/templates"
 )
 
-// dirEnvVar names the working directory of the agent when -dir is not given.
-const dirEnvVar = "ORGONIZATION_DIR"
+func configureLogLevel(levelStr string) slog.Level {
+	var level slog.Level
+	switch levelStr {
+	case "debug":
+		level = slog.LevelDebug
+	case "info":
+		level = slog.LevelInfo
+	case "warn":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	default:
+		fmt.Fprintf(os.Stderr, "Invalid log level: %s. Using 'info' instead.\n", levelStr)
+		level = slog.LevelInfo
+	}
 
-// runAgent runs the agent in dir until interrupted or terminated.
-func runAgent(dir string, interval time.Duration) {
-	if dir == "" {
-		dir = os.Getenv(dirEnvVar)
-	}
-	if dir == "" {
-		fmt.Fprintf(os.Stderr, "agent needs a working directory: give -dir or set %s\n", dirEnvVar)
-		os.Exit(1)
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "bad directory %q: %v\n", dir, err)
-		os.Exit(1)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := agent.Run(ctx, abs, interval, log.Printf); err != nil {
-		fmt.Fprintf(os.Stderr, "agent failed: %v\n", err)
-		os.Exit(1)
-	}
+	// Set the default logger with the configured level
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
+	slog.SetDefault(slog.New(handler))
+
+	return level
 }
 
-func handleBuiltinTemplate(builtin string) {
+func handleBuiltinTemplate(builtin string, logLevel slog.Level) {
 	switch builtin {
 	case "weekly":
-		handleWeeklyTemplate()
+		handleWeeklyTemplate(logLevel)
 	default:
 		fmt.Printf("Unknown builtin template: %s\n", builtin)
 		os.Exit(1)
 	}
 }
 
-func handleWeeklyTemplate() {
-	err := templates.PrintWeekdays(time.Now())
+func handleWeeklyTemplate(logLevel slog.Level) {
+
+	// Get the builtin weekly template directive
+	weeklyDirective := templates.GetWeeklyTemplateDirective()
+
+	// Create the template processor and initialize the filesystem and directive
+	templateProcessor := templates.NewTemplateProcessor("PrimaryTemplateProcessor", logLevel)
+
+	filesystemConfiguration, err := templates.GetDefaultFilesystemConfiguration()
+
 	if err != nil {
-		fmt.Printf("Error generating weekly template: %v\n", err)
-		os.Exit(1)
+		panic(err)
+	}
+
+	templateProcessor.InitializeFilesystem(filesystemConfiguration)
+
+	templateProcessor.InitializeDirectives([]templates.DirectiveConfiguration{weeklyDirective})
+
+	// Complete initialization then perform our single tick
+	templateProcessor.CompleteInitialization()
+
+	// In a future increment we'll fix this up to more dependency-injecty
+	templateProcessor.InjectSysout("<WEEKLY_NOTES:>")
+	templateProcessor.Tick()
+}
+
+func handleOnce(logLevel slog.Level) {
+
+	// Load config file (fake some of this on the first pass)
+	// What will this give us?
+	// - Locations of the IO files
+	// - List of directives
+
+	filesystemConfiguration, err := templates.GetDefaultFilesystemConfiguration()
+
+	if err != nil {
+		panic(err)
+	}
+
+	// Get the default template directives
+	defaultDirectives := templates.GetDefaultTemplateDirectives()
+
+	templateProcessor := templates.NewTemplateProcessor("PrimaryTemplateProcessor", logLevel)
+
+	templateProcessor.InitializeFilesystem(filesystemConfiguration)
+
+	templateProcessor.InitializeDirectives(defaultDirectives)
+
+	templateProcessor.CompleteInitialization()
+	templateProcessor.Tick()
+
+	// // Get the builtin weekly template directive
+	// weeklyDirective := templates.GetWeeklyTemplateDirective()
+
+	// // Create the template processor and initialize the filesystem and directive
+	// templateProcessor := templates.NewTemplateProcessor("PrimaryTemplateProcessor", logLevel)
+	// templateProcessor.InitializeFilesystem(templates.GetDefaultFilesystemConfiguration())
+	// templateProcessor.InitializeDirectives([]templates.DirectiveConfiguration{weeklyDirective})
+
+	// // Complete initialization then perform our single tick
+	// templateProcessor.CompleteInitialization()
+	// templateProcessor.Tick()
+}
+
+// dirEnvVar names the directory the agent works in when -dir is not given.
+const dirEnvVar = "ORGONIZATION_DIR"
+
+func handleAgent(logLevel slog.Level, dir string) {
+
+	// Load config file (fake some of this on the first pass)
+	// What will this give us?
+	// - Locations of the IO files
+	// - List of directives
+
+	if dir == "" {
+		dir = os.Getenv(dirEnvVar)
+	}
+
+	var filesystemConfiguration templates.FilesystemConfiguration
+	var err error
+	if dir != "" {
+		filesystemConfiguration, err = templates.GetDirectoryFilesystemConfiguration(dir)
+	} else {
+		filesystemConfiguration, err = templates.GetDefaultFilesystemConfiguration()
+	}
+
+	if err != nil {
+		panic(err)
+	}
+
+	// Get the default template directives
+	defaultDirectives := templates.GetDefaultTemplateDirectives()
+
+	templateProcessor := templates.NewTemplateProcessor("PrimaryTemplateProcessor", logLevel)
+
+	templateProcessor.InitializeFilesystem(filesystemConfiguration)
+
+	templateProcessor.InitializeDirectives(defaultDirectives)
+
+	templateProcessor.CompleteInitialization()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+
+	for {
+
+		// Get the cullent time in microseconds
+		currentTimeUs := time.Now().UnixMicro()
+
+		templateProcessor.Tick()
+
+		// Print the time delta
+		logger.Debug("Time delta",
+			slog.Int64("delta", time.Now().UnixMicro()-currentTimeUs))
+
+		time.Sleep(time.Millisecond * 100)
+	}
+}
+
+func handleServer(logLevel slog.Level) {
+	// Start the web server and get the broadcast channel
+	broadcast := server.StartServer()
+
+	// Load filesystem configuration
+	filesystemConfiguration, err := templates.GetDefaultFilesystemConfiguration()
+	if err != nil {
+		panic(err)
+	}
+
+	// Get the default template directives
+	defaultDirectives := templates.GetDefaultTemplateDirectives()
+
+	// Create and initialize template processor
+	templateProcessor := templates.NewTemplateProcessor("PrimaryTemplateProcessor", logLevel)
+	templateProcessor.InitializeFilesystem(filesystemConfiguration)
+	templateProcessor.InitializeDirectives(defaultDirectives)
+	templateProcessor.CompleteInitialization()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+
+	// Run agent loop with time broadcasting
+	for {
+		currentTimeUs := time.Now().UnixMicro()
+
+		// Broadcast current time through the channel every iteration (10 second sleep below)
+		broadcast <- server.Event{Message: fmt.Sprintf("Current time: %s", time.Now().Format(time.RFC3339))}
+
+		templateProcessor.Tick()
+
+		// Print the time delta
+		logger.Debug("Time delta",
+			slog.Int64("delta", time.Now().UnixMicro()-currentTimeUs))
+
+		time.Sleep(time.Second * 10)
 	}
 }
 
@@ -78,6 +221,7 @@ func main() {
 
 	Flags:
 	-h, --help    show help message
+	-log-level    set log level (debug, info, warn, error)
 
 	**Subcommand-specific flags are available. Run the subcommand with the "-h" flag for details.**
 
@@ -94,27 +238,40 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Global log level variable
+	var logLevel string
+
 	// Define template subcommand and its flags
 	templateCmd := flag.NewFlagSet("template", flag.ExitOnError)
-	var buildTarget string
-	templateCmd.StringVar(&buildTarget, "file", "", "Top level file to run templating on.")
-	var buildVerbose bool
-	templateCmd.BoolVar(&buildVerbose, "verbose", false, "Enable verbose output")
-	var templateFlag1 string
-	templateCmd.StringVar(&templateFlag1, "recurse", "", "Whether to recurse templating to generated files.")
+
+	// TODO - revisit soon and remove dead code
+
+	// var buildTarget string
+	// templateCmd.StringVar(&buildTarget, "file", "", "Top level file to run templating on.")
+	// var buildVerbose bool
+	// templateCmd.BoolVar(&buildVerbose, "verbose", false, "Enable verbose output")
+	// var templateFlag1 string
+	// templateCmd.StringVar(&templateFlag1, "recurse", "", "Whether to recurse templating to generated files.")
+
 	var builtin string
 	templateCmd.StringVar(&builtin, "builtin", "", "Builtin template to use (optional)")
+	var once bool
+	templateCmd.BoolVar(&once, "once", false, "Run templating for the configured files once and exit")
+	templateCmd.StringVar(&logLevel, "log-level", "info", "set log level (debug, info, warn, error)")
 
 	// Define agent subcommand and its flags
 	agentCmd := flag.NewFlagSet("agent", flag.ExitOnError)
+	agentCmd.StringVar(&logLevel, "log-level", "info", "set log level (debug, info, warn, error)")
 	var agentDir string
-	agentCmd.StringVar(&agentDir, "dir", "", "Working directory to organize (default: $"+dirEnvVar+")")
-	var agentInterval time.Duration
-	agentCmd.DurationVar(&agentInterval, "interval", 30*time.Second, "Time between passes over the working directory")
+	agentCmd.StringVar(&agentDir, "dir", "", "Directory to organize (default: $"+dirEnvVar+", else the default ~/.orgo and ~/notes)")
 
-	// Parse command line arguments with main command
-	if err := mainCmd.Parse(os.Args[1:]); err != nil {
-		fmt.Println(err)
+	// Define server subcommand and its flags
+	serverCmd := flag.NewFlagSet("server", flag.ExitOnError)
+	serverCmd.StringVar(&logLevel, "log-level", "info", "set log level (debug, info, warn, error)")
+
+	// Get the subcommand before parsing flags
+	if len(os.Args) < 2 {
+		fmt.Fprintf(os.Stderr, usage, os.Args[0])
 		os.Exit(1)
 	}
 
@@ -128,9 +285,17 @@ func main() {
 			os.Exit(1)
 		}
 
-		// Handle builtin argument (now optional)
+		// Configure log level after parsing flags
+		level := configureLogLevel(logLevel)
+
+		// Handle builtin argument
 		if builtin != "" {
-			handleBuiltinTemplate(builtin)
+			handleBuiltinTemplate(builtin, level)
+		}
+
+		if once {
+			fmt.Println("Processing all files once.")
+			handleOnce(level)
 		}
 
 	case "agent":
@@ -138,7 +303,22 @@ func main() {
 			fmt.Println(err)
 			os.Exit(1)
 		}
-		runAgent(agentDir, agentInterval)
+
+		// Configure log level after parsing flags
+		level := configureLogLevel(logLevel)
+
+		handleAgent(level, agentDir)
+
+	case "server":
+		if err := serverCmd.Parse(os.Args[2:]); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+
+		// Configure log level after parsing flags
+		level := configureLogLevel(logLevel)
+
+		handleServer(level)
 
 	default:
 		fmt.Fprintf(os.Stderr, "Invalid subcommand: %s", os.Args[1])

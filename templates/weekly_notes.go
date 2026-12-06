@@ -1,21 +1,14 @@
 package templates
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
 
-// PrintWeekdays is a function that is expected to take a date and print the full date of each weekday of that week,
+// PrintWeekdays is a function that is expected to take a date and return the full date of each weekday of that week,
 // separated by dividers
-func PrintWeekdays(date time.Time) error {
-	_, err := fmt.Print(WeekdaysText(date))
-	return err
-}
-
-// WeekdaysText is the text PrintWeekdays prints, for callers that write it elsewhere.
-func WeekdaysText(date time.Time) string {
-	var sb strings.Builder
+func PrintWeekdays(date time.Time) (string, error) {
+	var result strings.Builder
 
 	// Need to find the previous Monday
 	weekday := date.Weekday()
@@ -37,13 +30,15 @@ func WeekdaysText(date time.Time) string {
 		default:
 			suffix = "th"
 		}
-		sb.WriteString(date.Format("Monday, Jan 2") + suffix + ":\n")
+		result.WriteString(date.Format("Monday, Jan 2") + suffix + ":")
 		date = date.AddDate(0, 0, 1)
 
 		// Add dividers if this is not the last day
 		if i < 6 {
-			sb.WriteString("\n---\n\n")
+			result.WriteString("\n")      // Add newlines after each date
+			result.WriteString("---\n") // Add newlines after each date
+			result.WriteString("\n")      // Add newlines after each date
 		}
 	}
-	return sb.String()
+	return result.String(), nil
 }
