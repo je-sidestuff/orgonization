@@ -84,6 +84,7 @@
   async function loadFiles() {
     files = await api('api/files');
     renderTree();
+    if (mapOn) drawMap();
   }
 
   function renderTree() {
@@ -148,6 +149,7 @@
   function setMode(m) {
     mode = m;
     $('activity').classList.add('hidden');
+    hideMap();
     const has = current !== null;
     $('view').classList.toggle('hidden', m !== 'view' || !has);
     $('editor').classList.toggle('hidden', m !== 'edit' || !has);
@@ -193,6 +195,7 @@
     if (!confirmLeave()) return;
     let data;
     try { data = await api('api/activity'); } catch (e) { msg(e.message); return; }
+    hideMap();
     $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
     $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
     $('path').textContent = 'Activity over time';
@@ -219,7 +222,205 @@
     return '<h3>' + esc(title) + '</h3>' + svg + '</svg>';
   }
 
+  // ---- node map ----
+  // Each file is a node. Folders are nested areas; the folder layout places nodes, and links
+  // between notes (dotted lines) then pull linked nodes toward each other within their areas.
+  let mapOn = false, mapData = null, view = null, mapSeq = 0;
+  const SVGNS = 'http://www.w3.org/2000/svg';
+
+  function hideMap() { mapOn = false; $('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
+
+  async function showMap() {
+    if (!confirmLeave()) return;
+    msg('');
+    $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
+    $('activity').classList.add('hidden');
+    $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
+    $('path').textContent = 'Node map';
+    $('map').classList.remove('hidden'); $('btn-map').classList.add('on');
+    mapOn = true;
+    await drawMap();
+  }
+
+  async function drawMap() {
+    const seq = ++mapSeq;
+    let links;
+    try { links = await api('api/links'); } catch (e) { msg(e.message); return; }
+    if (seq !== mapSeq || !mapOn) return;
+    mapData = { links };
+    layoutMap();
+    renderMap(true);
+  }
+
+  function buildDirs() {
+    const root = { name: '', path: '', dirs: new Map(), files: [] };
+    for (const f of files) {
+      const parts = f.path.split('/');
+      let d = root;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const p = parts.slice(0, i + 1).join('/');
+        if (!d.dirs.has(parts[i])) d.dirs.set(parts[i], { name: parts[i], path: p, dirs: new Map(), files: [] });
+        d = d.dirs.get(parts[i]);
+      }
+      d.files.push({ path: f.path, name: parts[parts.length - 1], top: parts.length > 1 ? parts[0] : '' });
+    }
+    return root;
+  }
+
+  function weight(d) {
+    d.w = d.files.length;
+    for (const c of d.dirs.values()) d.w += weight(c);
+    return Math.max(d.w, 1);
+  }
+
+  // Slice-and-dice the rectangle among the folder's sub-folders and its own files.
+  function place(d, x, y, w, h, depth, areas) {
+    d.rect = { x, y, w, h, depth };
+    if (depth > 0) areas.push(d);
+    const pad = depth === 0 ? 0 : 10, head = depth === 0 ? 0 : 16;
+    const ix = x + pad, iy = y + pad + head, iw = Math.max(w - 2 * pad, 20), ih = Math.max(h - 2 * pad - head, 20);
+    const items = [...d.dirs.values()].sort((a, b) => b.w - a.w).map((c) => ({ dir: c, w: Math.max(c.w, 1) }));
+    if (d.files.length) items.push({ files: d.files, w: d.files.length });
+    const total = items.reduce((s, i) => s + i.w, 0) || 1;
+    const horiz = iw >= ih;
+    let off = 0;
+    for (const it of items) {
+      const frac = it.w / total;
+      const cx = horiz ? ix + off * iw : ix, cy = horiz ? iy : iy + off * ih;
+      const cw = horiz ? frac * iw : iw, ch = horiz ? ih : frac * ih;
+      off += frac;
+      if (it.dir) place(it.dir, cx, cy, cw, ch, depth + 1, areas);
+      else gridFiles(it.files, { x: cx + 6, y: cy + 6, w: Math.max(cw - 12, 12), h: Math.max(ch - 12, 12) });
+    }
+  }
+
+  function gridFiles(fs, cell) {
+    const n = fs.length, cols = Math.max(1, Math.round(Math.sqrt(n * cell.w / cell.h)));
+    const rows = Math.ceil(n / cols);
+    fs.forEach((f, i) => {
+      f.cell = cell;
+      f.x = cell.x + ((i % cols) + 0.5) * cell.w / cols;
+      f.y = cell.y + (Math.floor(i / cols) + 0.5) * cell.h / rows;
+    });
+  }
+
+  function layoutMap() {
+    const root = buildDirs();
+    weight(root);
+    const n = Math.max(files.length, 1), side = Math.max(500, Math.sqrt(n) * 110);
+    const areas = [];
+    const W = side * 1.5, H = side;
+    place(root, 0, 0, W, H, 0, areas);
+    const nodes = [];
+    (function collect(d) { nodes.push(...d.files); d.dirs.forEach(collect); })(root);
+    const byPath = new Map(nodes.map((x) => [x.path, x]));
+    const edges = mapData.links.map((l) => ({ a: byPath.get(l.from), b: byPath.get(l.to) })).filter((e) => e.a && e.b);
+    const deg = new Map();
+    edges.forEach((e) => { deg.set(e.a, (deg.get(e.a) || 0) + 1); deg.set(e.b, (deg.get(e.b) || 0) + 1); });
+    nodes.forEach((x) => { x.r = 5 + Math.min(7, Math.sqrt(deg.get(x) || 0) * 2); });
+
+    // Relaxation: links attract, nodes sharing a cell repel, everyone stays inside its folder cell.
+    const pull = +$('map-pull').value / 100 * 0.08;
+    const cells = new Map();
+    nodes.forEach((x) => { if (!cells.has(x.cell)) cells.set(x.cell, []); cells.get(x.cell).push(x); });
+    for (let it = 0; it < 150; it++) {
+      const cool = 1 - it / 150;
+      for (const e of edges) {
+        const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y;
+        e.a.x += dx * pull * cool; e.a.y += dy * pull * cool;
+        e.b.x -= dx * pull * cool; e.b.y -= dy * pull * cool;
+      }
+      for (const group of cells.values()) {
+        if (group.length > 300) continue; // keep huge folders cheap
+        for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
+          const a = group[i], b = group[j];
+          let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+          const min = a.r + b.r + 14;
+          if (d >= min) continue;
+          if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
+          const push = (min - d) / 2 / d;
+          a.x -= dx * push; a.y -= dy * push; b.x += dx * push; b.y += dy * push;
+        }
+      }
+      for (const x of nodes) {
+        const c = x.cell, m = x.r + 2;
+        x.x = Math.min(Math.max(x.x, c.x + m), c.x + c.w - m);
+        x.y = Math.min(Math.max(x.y, c.y + m), c.y + c.h - m);
+      }
+    }
+    mapData.W = W; mapData.H = H; mapData.areas = areas; mapData.nodes = nodes; mapData.edges = edges;
+  }
+
+  function svgEl(name, attrs, text) {
+    const e = document.createElementNS(SVGNS, name);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function hue(s) { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
+
+  function applyView(svg) {
+    svg.setAttribute('viewBox', view.x + ' ' + view.y + ' ' + view.w + ' ' + view.h);
+  }
+
+  function renderMap(reset) {
+    const host = $('map');
+    host.textContent = '';
+    if (!mapData || !mapData.nodes.length) { host.innerHTML = '<p style="padding:20px;color:var(--mut)">No notes to map yet.</p>'; return; }
+    if (reset || !view) view = { x: -20, y: -20, w: mapData.W + 40, h: mapData.H + 40 };
+    const svg = svgEl('svg', { preserveAspectRatio: 'xMidYMid meet' });
+    applyView(svg);
+    if ($('map-areas').checked) {
+      for (const a of mapData.areas) {
+        const r = a.rect;
+        svg.appendChild(svgEl('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 8, fill: 'hsla(' + hue(a.path.split('/')[0]) + ',50%,50%,0.07)', stroke: 'hsla(' + hue(a.path.split('/')[0]) + ',40%,40%,0.5)' }));
+        const t = svgEl('text', { x: r.x + 8, y: r.y + 14, class: 'al' }, a.name + '/');
+        svg.appendChild(t);
+      }
+    }
+    const lines = [];
+    if ($('map-links').checked) {
+      for (const e of mapData.edges) {
+        const l = svgEl('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: '#555', 'stroke-width': 1.2, 'stroke-dasharray': '2 4', 'stroke-linecap': 'round', opacity: 0.7 });
+        svg.appendChild(l); lines.push([e, l]);
+      }
+    }
+    const showLabels = $('map-labels').checked;
+    for (const x of mapData.nodes) {
+      const c = svgEl('circle', { cx: x.x, cy: x.y, r: x.r, class: 'n' + (x.path === current ? ' sel' : ''), fill: 'hsl(' + hue(x.top) + ',55%,50%)' });
+      c.appendChild(svgEl('title', {}, x.path));
+      c.addEventListener('mouseenter', () => lines.forEach(([e, l]) => { const on = e.a === x || e.b === x; l.setAttribute('stroke', on ? '#c05621' : '#555'); l.setAttribute('stroke-width', on ? 2 : 1.2); l.setAttribute('opacity', on ? 1 : 0.7); }));
+      c.addEventListener('mouseleave', () => lines.forEach(([, l]) => { l.setAttribute('stroke', '#555'); l.setAttribute('stroke-width', 1.2); l.setAttribute('opacity', 0.7); }));
+      c.addEventListener('click', () => { if (!svg.moved) { hideMap(); openNote(x.path); } });
+      svg.appendChild(c);
+      if (showLabels) svg.appendChild(svgEl('text', { x: x.x, y: x.y + x.r + 10, 'text-anchor': 'middle', class: 'nl' }, x.name.replace(/\.\w+$/, '')));
+    }
+    // pan and zoom
+    let drag = null;
+    svg.addEventListener('mousedown', (e) => { drag = { x: e.clientX, y: e.clientY }; svg.moved = false; });
+    window.addEventListener('mouseup', () => { drag = null; svg.classList.remove('drag'); });
+    svg.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      const k = view.w / svg.clientWidth, dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) { svg.moved = true; svg.classList.add('drag'); }
+      view.x -= dx * k; view.y -= dy * k; drag = { x: e.clientX, y: e.clientY };
+      applyView(svg);
+    });
+    svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect(), f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
+      const px = view.x + (e.clientX - rect.left) / rect.width * view.w, py = view.y + (e.clientY - rect.top) / rect.height * view.h;
+      view = { x: px - (px - view.x) * f, y: py - (py - view.y) * f, w: view.w * f, h: view.h * f };
+      applyView(svg);
+    }, { passive: false });
+    host.appendChild(svg);
+  }
+
   // ---- wiring ----
+  $('btn-map').onclick = () => { mapOn ? (hideMap(), current !== null ? setMode(mode) : null) : showMap(); };
+  $('map-pull').onchange = () => { if (mapOn && mapData) { layoutMap(); renderMap(false); } };
+  for (const id of ['map-areas', 'map-links', 'map-labels']) $(id).onchange = () => { if (mapOn && mapData) renderMap(false); };
   $('view').addEventListener('click', (e) => {
     const a = e.target.closest('a[data-note]');
     if (!a) return;

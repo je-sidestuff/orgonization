@@ -114,3 +114,18 @@ func TestActivityAndStatic(t *testing.T) {
 		t.Fatalf("index not served: %d", rec.Code)
 	}
 }
+
+func TestLinksResolveRelativeAndSkipExternal(t *testing.T) {
+	_, root := setup(t)
+	body := "[a](../a.md) [again](../a.md#x) [web](https://x.io/a.md) [gone](nope.md) [self](b.md)"
+	if err := os.WriteFile(filepath.Join(root, "collection", "b.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	links, err := Links(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 1 || links[0].From != "collection/b.md" || links[0].To != "a.md" {
+		t.Fatalf("unexpected links: %+v", links)
+	}
+}

@@ -27,6 +27,17 @@
   #view { flex:1; overflow:auto; padding:18px 28px; max-width:900px; }
   #editor { flex:1; width:100%; border:0; padding:14px 20px; font:13px/1.5 ui-monospace,monospace; resize:none; outline:none; }
   #activity { padding:18px 28px; overflow:auto; }
+  #mapcfg { padding:8px 10px; border-bottom:1px solid var(--line); font-size:12px; display:flex; flex-direction:column; gap:3px; }
+  #mapcfg .cfgtitle { font-weight:600; font-size:13px; }
+  #mapcfg button { align-self:flex-start; }
+  #mapcfg input[type=range] { width:110px; vertical-align:middle; }
+  #map { flex:1; min-height:0; background:#fff; overflow:hidden; }
+  #map svg { width:100%; height:100%; display:block; cursor:grab; }
+  #map svg.drag { cursor:grabbing; }
+  #map svg text.nl { font-size:10px; fill:var(--fg); pointer-events:none; }
+  #map svg text.al { font-size:11px; font-weight:600; fill:var(--mut); pointer-events:none; }
+  #map circle.n { cursor:pointer; stroke:#fff; stroke-width:1.5; }
+  #map circle.n.sel { stroke:#000; stroke-width:2.5; }
   .hidden { display:none !important; }
   #view h1,#view h2,#view h3 { border-bottom:1px solid var(--line); padding-bottom:3px; }
   #view pre { background:#f0f0f2; padding:10px; overflow:auto; border-radius:4px; }
@@ -47,6 +58,14 @@
     <input id="filter" placeholder="filter files…">
     <div style="margin-top:6px"><button id="btn-activity">Activity over time</button> <button id="btn-new">New note</button></div>
   </header>
+  <div id="mapcfg">
+    <div class="cfgtitle">Node map</div>
+    <button id="btn-map">Show map</button>
+    <label><input type="checkbox" id="map-areas" checked> folder areas</label>
+    <label><input type="checkbox" id="map-links" checked> links (dotted)</label>
+    <label><input type="checkbox" id="map-labels" checked> file names</label>
+    <label>link pull <input type="range" id="map-pull" min="0" max="100" value="50"></label>
+  </div>
   <div id="tree"></div>
 </div>
 <div id="main">
@@ -60,6 +79,7 @@
   <div id="view"></div>
   <textarea id="editor" class="hidden" spellcheck="false"></textarea>
   <div id="activity" class="hidden"></div>
+  <div id="map" class="hidden"></div>
 </div>
 <script src="app.js"></script>
 </body>

@@ -14,7 +14,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -57,6 +59,60 @@ type Activity struct {
 	BytesModified int64  `json:"bytesModified"`
 	// InputBytes is the size of the raw input file for that day (rotated, dated files).
 	InputBytes int64 `json:"inputBytes"`
+}
+
+// Link is a relative link from one note to another existing note.
+type Link struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+var linkRegex = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
+
+// Links extracts the markdown links between the notes under root. Only links that resolve to an
+// existing note are returned; external links and anchors are ignored.
+func Links(root string) ([]Link, error) {
+	files, err := ListFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	exists := map[string]bool{}
+	for _, f := range files {
+		exists[f.Path] = true
+	}
+	links := []Link{}
+	seen := map[Link]bool{}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.Path)))
+		if err != nil {
+			continue
+		}
+		dir := path.Dir(f.Path)
+		for _, m := range linkRegex.FindAllStringSubmatch(string(b), -1) {
+			href := m[1]
+			if i := strings.IndexByte(href, '#'); i >= 0 {
+				href = href[:i]
+			}
+			if href == "" || strings.Contains(href, "://") || strings.HasPrefix(href, "mailto:") {
+				continue
+			}
+			if u, err := url.PathUnescape(href); err == nil {
+				href = u
+			}
+			var target string
+			if strings.HasPrefix(href, "/") {
+				target = path.Clean(strings.TrimPrefix(href, "/"))
+			} else {
+				target = path.Clean(path.Join(dir, href))
+			}
+			l := Link{From: f.Path, To: target}
+			if target != f.Path && exists[target] && !seen[l] {
+				seen[l] = true
+				links = append(links, l)
+			}
+		}
+	}
+	return links, nil
 }
 
 func hidden(name string) bool { return strings.HasPrefix(name, ".") }
@@ -195,6 +251,14 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, 200, a)
+	})
+	mux.HandleFunc("/api/links", func(w http.ResponseWriter, r *http.Request) {
+		l, err := Links(s.Root)
+		if err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, l)
 	})
 	mux.HandleFunc("/api/file", s.handleFile)
 
