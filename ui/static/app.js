@@ -345,6 +345,7 @@
   }
 
   // ---- blob physics: cheap, heavily damped, cooling; settles within a few hundred ticks ----
+  const REPEL_REACH = 60, REPEL_SOFT = 0.35; // soft repulsion range beyond contact, and its strength
   let simRaf = 0;
   function stopSim() { if (simRaf) cancelAnimationFrame(simRaf); simRaf = 0; }
 
@@ -373,12 +374,18 @@
         const k = Math.max(a.anc.length, b.anc.length) - s; // folder levels not shared
         if (big && k > 0) continue;
         const min = a.r + b.r + 14 + 34 * k;
+        // soft repulsion reaches well past the hard minimum, so nearby notes ease apart
+        // and spread evenly inside their blob instead of clumping at the edge of contact
+        const reach = min + REPEL_REACH + 20 * k;
         let dx = b.x - a.x, dy = b.y - a.y;
-        if (Math.abs(dx) > min || Math.abs(dy) > min) continue;
+        if (Math.abs(dx) > reach || Math.abs(dy) > reach) continue;
         let d = Math.hypot(dx, dy);
-        if (d >= min) continue;
+        if (d >= reach) continue;
         if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
-        const push = (min - d) / d * 0.25;
+        let push = 0;
+        if (d < min) push = (min - d) / d * 0.25 + REPEL_SOFT * (reach - min) / reach;
+        else { const t = (reach - d) / (reach - min); push = REPEL_SOFT * t * t * (reach - min) / reach; }
+        push *= alpha < 0.3 ? 0.3 + alpha : 1; // keep a floor so notes stay apart as the sim cools
         a.vx -= dx * push; a.vy -= dy * push; b.vx += dx * push; b.vy += dy * push;
       }
     }
