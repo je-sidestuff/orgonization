@@ -231,7 +231,8 @@
   let mapOn = false, mapData = null, view = null, mapSeq = 0;
   const SVGNS = 'http://www.w3.org/2000/svg';
 
-  function hideMap() { mapOn = false; stopSim(); $('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
+  let glTeardown = null, glRedraw = null;
+  function hideMap() { mapOn = false; stopSim(); if (glTeardown) { glTeardown(); glTeardown = null; }$('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
 
   async function showMap() {
     if (!confirmLeave()) return;
@@ -324,16 +325,23 @@
 
     // Folder blobs: each node knows its chain of ancestor folders; a folder's members are all
     // descendant nodes. The blob outline is derived from the members, so it squishes as they move.
-    areas.forEach((d) => { d.members = []; d.h = 0; });
+    areas.forEach((d) => { d.members = []; d.h = 0; d.kids = [...d.dirs.values()]; d.shape = null; });
     (function walk(d, anc) {
       d.files.forEach((f) => { f.anc = anc; f.vx = 0; f.vy = 0; anc.forEach((a) => a.members.push(f)); });
       d.dirs.forEach((c) => walk(c, anc.concat([c])));
     })(root, []);
     (function height(d) { let h = 0; d.dirs.forEach((c) => { h = Math.max(h, height(c) + 1); }); d.h = h; return h; })(root);
+    // containment bookkeeping: a folder's chain is itself plus every ancestor folder
+    areas.filter((d) => d.path.indexOf('/') < 0).forEach((d) => (function chains(x, up) {
+      x.chain = up.concat([x]); x.chainSet = new Set(x.chain); x.mset = new Set(x.members);
+      x.kids.forEach((c) => chains(c, x.chain));
+    })(d, []));
     mapData.W = W; mapData.H = H; mapData.areas = areas; mapData.nodes = nodes; mapData.edges = edges;
+    mapData.areasByHeight = [...areas].sort((p, q) => p.h - q.h); // children before parents
     mapData.pull = +$('map-pull').value / 100;
     mapData.alpha = 1; mapData.ticks = 0;
     for (let i = 0; i < 40; i++) stepSim(mapData); // pre-settle so the first frame is already tidy
+    finalizeSim(mapData);
   }
 
   // ---- blob physics: cheap, heavily damped, cooling; settles within a few hundred ticks ----
@@ -387,36 +395,144 @@
     }
     md.alpha = Math.max(0.02, alpha * 0.975);
     md.ticks++;
+    // hard containment constraints; on very large vaults they run every third tick
+    if (nodes.length * md.areas.length < 150000 || md.ticks % 3 === 0) { enforce(md); enforce(md); }
     return ke / Math.max(nodes.length, 1);
   }
 
-  // Closed outline around a folder's members: sample radii by angle, smooth, draw as a smooth curve.
-  const BLOB_K = 28;
-  function blobShape(a) {
-    const pad = 14 + 12 * a.h;
-    const r = new Array(BLOB_K).fill(18 + pad);
-    for (let k = 0; k < BLOB_K; k++) {
-      const th = k / BLOB_K * 2 * Math.PI, ux = Math.cos(th), uy = Math.sin(th);
-      for (const m of a.members) {
-        const dx = m.x - a.cx, dy = m.y - a.cy, rm = m.r + pad;
-        const along = dx * ux + dy * uy, perp = Math.abs(-dx * uy + dy * ux);
-        if (perp < rm) r[k] = Math.max(r[k], along + Math.sqrt(rm * rm - perp * perp));
+  // Run when a simulation ends: squeeze out any remaining containment violations.
+  function finalizeSim(md) {
+    for (let i = 0; i < 12; i++) enforce(md);
+    computeShapes(md);
+  }
+
+  // ---- folder blob shapes and containment ----
+  // A blob is a star-shaped outline (BLOB_K radii around the centroid of its notes). By construction
+  //  - it encloses every note below the folder (with padding), and
+  //  - it encloses the outline of every sub-folder (with a gap), so a child can never leave its parent;
+  //  - it is never smaller than a minimum area, so a folder cannot squish away to nothing.
+  // enforce() then keeps notes and outlines out of any folder they are not actually in.
+  const BLOB_K = 64, MIN_AREA_BASE = 3000, MIN_AREA_PER_NOTE = 1200, KID_GAP = 12;
+  const areaPad = (a) => 14 + 12 * a.h;
+
+  function computeShapes(md) {
+    const K = BLOB_K, step = 2 * Math.PI / K;
+    for (const a of md.areasByHeight) {
+      let cx = 0, cy = 0;
+      for (const m of a.members) { cx += m.x; cy += m.y; }
+      cx /= a.members.length; cy /= a.members.length;
+      a.cx = cx; a.cy = cy;
+      const pad = areaPad(a);
+      const raw = new Array(K).fill(18 + pad);
+      for (let k = 0; k < K; k++) {
+        const ux = Math.cos(k * step), uy = Math.sin(k * step);
+        for (const m of a.members) {
+          const dx = m.x - cx, dy = m.y - cy, rm = m.r + pad;
+          const along = dx * ux + dy * uy, perp = Math.abs(-dx * uy + dy * ux);
+          if (perp < rm) raw[k] = Math.max(raw[k], along + Math.sqrt(rm * rm - perp * perp));
+        }
+        // enclose each child outline: furthest crossing of this ray with the child's polygon
+        for (const kid of a.kids) {
+          const pts = kid.shape && kid.shape.pts;
+          if (!pts) continue;
+          for (let i = 0; i < K; i++) {
+            const p = pts[i], q = pts[(i + 1) % K];
+            const px = p[0] - cx, py = p[1] - cy, ex = q[0] - p[0], ey = q[1] - p[1];
+            const den = ux * ey - uy * ex;
+            if (Math.abs(den) < 1e-9) continue;
+            const t = (px * ey - py * ex) / den, s = (px * uy - py * ux) / den;
+            if (s >= 0 && s <= 1 && t > 0) raw[k] = Math.max(raw[k], t + KID_GAP);
+          }
+        }
+      }
+      // smooth, then lift by the largest amount smoothing cut off so the outline still encloses everything
+      let r = raw;
+      for (let pass = 0; pass < 3; pass++) {
+        const c = r;
+        r = c.map((_, k) => (c[(k + K - 1) % K] + 2 * c[k] + c[(k + 1) % K]) / 4);
+      }
+      let lift = 0;
+      for (let k = 0; k < K; k++) lift = Math.max(lift, raw[k] - r[k]);
+      r = r.map((v) => v + lift);
+      // minimum area: inflate evenly until the blob is big enough
+      const minArea = MIN_AREA_BASE + MIN_AREA_PER_NOTE * a.members.length;
+      for (let it = 0; it < 4; it++) {
+        let area = 0, per = 0;
+        for (let k = 0; k < K; k++) {
+          const r1 = r[k], r2 = r[(k + 1) % K];
+          area += 0.5 * r1 * r2 * Math.sin(step);
+          per += Math.sqrt(r1 * r1 + r2 * r2 - 2 * r1 * r2 * Math.cos(step));
+        }
+        if (area >= minArea) break;
+        const d = (minArea - area) / Math.max(per, 1);
+        r = r.map((v) => v + d);
+      }
+      const pts = r.map((rr, k) => [cx + rr * Math.cos(k * step), cy + rr * Math.sin(k * step)]);
+      let maxR = 0; for (const v of r) maxR = Math.max(maxR, v);
+      a.shape = { r, pts, maxR, lx: cx, ly: cy - r[Math.round(K * 0.75) % K] + 12 };
+    }
+  }
+
+  // how far (x,y) is inside blob a's outline, plus margin; > 0 means too close or inside
+  function penetration(a, x, y, margin) {
+    const dx = x - a.cx, dy = y - a.cy, d = Math.hypot(dx, dy), K = BLOB_K, s = a.shape;
+    if (d > s.maxR + margin) return { pen: 0 };
+    let th = Math.atan2(dy, dx); if (th < 0) th += 2 * Math.PI;
+    const f = th / (2 * Math.PI) * K, k = Math.floor(f) % K, t = f - Math.floor(f);
+    const rr = s.r[k] * (1 - t) + s.r[(k + 1) % K] * t;
+    return { pen: rr + margin - d, ux: d > 1e-6 ? dx / d : 1, uy: d > 1e-6 ? dy / d : 0 };
+  }
+
+  function shift(list, dx, dy) { for (const m of list) { m.x += dx; m.y += dy; } }
+
+  // Project positions so that no note or outline sits inside a folder it does not belong to.
+  // Both sides give way (half each): the intruding note (or its whole folder, if it is in one
+  // the other doesn't share) moves away, and the folder it intruded on moves the other way.
+  function enforce(md) {
+    computeShapes(md);
+    const areas = md.areas, nodes = md.nodes;
+    for (const a of areas) {
+      for (const n of nodes) {
+        if (a.mset.has(n)) continue;
+        const { pen, ux, uy } = penetration(a, n.x, n.y, n.r + 4);
+        if (!(pen > 0)) continue;
+        const top = n.anc.find((x) => !a.chainSet.has(x)); // outermost folder of n that a is not in
+        const group = top ? top.members : [n];
+        shift(group, ux * pen * 0.5, uy * pen * 0.5);
+        shift(a.members, -ux * pen * 0.5, -uy * pen * 0.5);
       }
     }
-    for (let pass = 0; pass < 3; pass++) {
-      const c = r.slice();
-      for (let k = 0; k < BLOB_K; k++) r[k] = (c[(k + BLOB_K - 1) % BLOB_K] + 2 * c[k] + c[(k + 1) % BLOB_K]) / 4;
+    // outlines of unrelated folders must not cross either
+    for (let i = 0; i < areas.length; i++) {
+      for (let j = i + 1; j < areas.length; j++) {
+        const a = areas[i], b = areas[j];
+        if (a.chainSet.has(b) || b.chainSet.has(a)) continue; // nested pairs are contained by construction
+        const gx = b.cx - a.cx, gy = b.cy - a.cy, gd = Math.hypot(gx, gy);
+        if (gd > a.shape.maxR + b.shape.maxR + 6) continue;
+        let worst = 0;
+        for (const p of a.shape.pts) worst = Math.max(worst, penetration(b, p[0], p[1], 3).pen || 0);
+        for (const p of b.shape.pts) worst = Math.max(worst, penetration(a, p[0], p[1], 3).pen || 0);
+        if (worst <= 0) continue;
+        const ux = gd > 1e-6 ? gx / gd : 1, uy = gd > 1e-6 ? gy / gd : 0;
+        // do not move the shared ancestors' notes apart from each other beyond their own folders
+        shift(a.members, -ux * worst * 0.5, -uy * worst * 0.5);
+        shift(b.members, ux * worst * 0.5, uy * worst * 0.5);
+      }
     }
-    const pts = r.map((rr, k) => { const th = k / BLOB_K * 2 * Math.PI; return [a.cx + rr * Math.cos(th), a.cy + rr * Math.sin(th)]; });
+  }
+
+  function blobPath(pts) { // closed Catmull-Rom curve as an SVG path string
+    const K = pts.length;
     let p = 'M' + pts[0][0].toFixed(1) + ',' + pts[0][1].toFixed(1);
-    for (let k = 0; k < BLOB_K; k++) { // Catmull-Rom to cubic bezier
-      const p0 = pts[(k + BLOB_K - 1) % BLOB_K], p1 = pts[k], p2 = pts[(k + 1) % BLOB_K], p3 = pts[(k + 2) % BLOB_K];
+    for (let k = 0; k < K; k++) {
+      const p0 = pts[(k + K - 1) % K], p1 = pts[k], p2 = pts[(k + 1) % K], p3 = pts[(k + 2) % K];
       p += 'C' + (p1[0] + (p2[0] - p0[0]) / 6).toFixed(1) + ',' + (p1[1] + (p2[1] - p0[1]) / 6).toFixed(1) + ' ' +
         (p2[0] - (p3[0] - p1[0]) / 6).toFixed(1) + ',' + (p2[1] - (p3[1] - p1[1]) / 6).toFixed(1) + ' ' +
         p2[0].toFixed(1) + ',' + p2[1].toFixed(1);
     }
-    return { d: p + 'Z', lx: a.cx, ly: a.cy - r[Math.round(BLOB_K * 0.75) % BLOB_K] + 12 };
+    return p + 'Z';
   }
+  function blobShape(a) { return { d: blobPath(a.shape.pts), lx: a.shape.lx, ly: a.shape.ly }; }
 
   function svgEl(name, attrs, text) {
     const e = document.createElementNS(SVGNS, name);
@@ -431,10 +547,25 @@
     svg.setAttribute('viewBox', view.x + ' ' + view.y + ' ' + view.w + ' ' + view.h);
   }
 
+  // PixiJS (WebGL) renders the map when it loaded; otherwise fall back to the plain SVG renderer.
   function renderMap(reset) {
     const host = $('map');
+    if (glTeardown) { glTeardown(); glTeardown = null; }
+    stopSim();
     host.textContent = '';
     if (!mapData || !mapData.nodes.length) { host.innerHTML = '<p style="padding:20px;color:var(--mut)">No notes to map yet.</p>'; return; }
+    if (window.PIXI) {
+      try { renderMapGL(reset); return; } catch (err) {
+        console.error('PixiJS map failed, falling back to SVG', err);
+        if (glTeardown) { glTeardown(); glTeardown = null; }
+        host.textContent = '';
+      }
+    }
+    renderMapSVG(reset);
+  }
+
+  function renderMapSVG(reset) {
+    const host = $('map');
     if (reset || !view) view = { x: -20, y: -20, w: mapData.W + 40, h: mapData.H + 40 };
     stopSim();
     const svg = svgEl('svg', { preserveAspectRatio: 'xMidYMid meet' });
@@ -513,6 +644,7 @@
     }
     // push current simulation state into the DOM; called every animation frame while blobs move
     const sync = () => {
+      computeShapes(mapData);
       for (const [a, p, t] of blobEls) { const b = blobShape(a); p.setAttribute('d', b.d); t.setAttribute('x', b.lx); t.setAttribute('y', b.ly); }
       for (const [x, c, t] of nodeEls) {
         c.setAttribute('cx', x.x); c.setAttribute('cy', x.y);
@@ -527,8 +659,9 @@
       if (mapData !== md || !mapOn) return;
       let ke = 0;
       for (let i = 0; i < 2; i++) ke = stepSim(md);
+      if ((ke > 0.01 || md.alpha > 0.05) && md.ticks < 500) simRaf = requestAnimationFrame(frame);
+      else finalizeSim(md); // settled
       sync();
-      if ((ke > 0.01 || md.alpha > 0.05) && md.ticks < 500) simRaf = requestAnimationFrame(frame); // else: settled
     };
     simRaf = requestAnimationFrame(frame);
     // pan and zoom
@@ -552,6 +685,197 @@
     host.appendChild(svg);
   }
 
+  // ---- PixiJS (WebGL) renderer ----
+  // Same simulation and interactions as the SVG renderer; blobs, links and nodes are drawn on the GPU.
+  let glCam = null; // {x, y, k}: world position under the top-left corner, and zoom
+  function hsl2hex(h, s, l) {
+    s /= 100; l /= 100;
+    const a = s * Math.min(l, 1 - l), f = (n) => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+    return (Math.round(f(0) * 255) << 16) | (Math.round(f(8) * 255) << 8) | Math.round(f(4) * 255);
+  }
+
+  function renderMapGL(reset) {
+    const host = $('map'), md = mapData;
+    const app = new PIXI.Application({ resizeTo: host, antialias: true, backgroundColor: 0xf5f7fb, resolution: window.devicePixelRatio || 1, autoDensity: true });
+    host.appendChild(app.view);
+    const cv = app.view;
+    cv.style.cursor = 'grab';
+    if (reset || !glCam) {
+      const w = host.clientWidth || 800, h = host.clientHeight || 600;
+      const k = Math.min(w / (md.W + 80), h / (md.H + 80));
+      glCam = { k, x: -(w / k - md.W) / 2, y: -(h / k - md.H) / 2 };
+    }
+    const world = new PIXI.Container();
+    const gBlob = new PIXI.Graphics(), gLink = new PIXI.Graphics(), gNode = new PIXI.Graphics(), gTop = new PIXI.Graphics();
+    const lbl = new PIXI.Container();
+    world.addChild(gBlob, gLink, gNode, gTop, lbl);
+    app.stage.addChild(world);
+    const applyCam = () => { world.scale.set(glCam.k); world.position.set(-glCam.x * glCam.k, -glCam.y * glCam.k); };
+
+    const showAreas = $('map-areas').checked, showLinks = $('map-links').checked, showLabels = $('map-labels').checked;
+    const areaOrder = [...md.areas].sort((p, q) => p.path.split('/').length - q.path.split('/').length); // outer first
+    const areaCol = new Map(areaOrder.map((a) => [a, hsl2hex(hue(a.path.split('/')[0]), 55, 52)]));
+    const nodeCol = new Map(md.nodes.map((x) => [x, hsl2hex(hue(x.top), 62, 50)]));
+    const areaTxt = new Map(), nodeTxt = new Map();
+    if (showAreas) {
+      for (const a of areaOrder) {
+        const t = new PIXI.Text(a.name + '/', { fontFamily: 'system-ui, sans-serif', fontSize: 13, fontWeight: '600', fill: areaCol.get(a) });
+        t.anchor.set(0.5); t.resolution = 2; t.alpha = 0.85; lbl.addChild(t); areaTxt.set(a, t);
+      }
+    }
+    if (showLabels && md.nodes.length <= 800) {
+      for (const x of md.nodes) {
+        const t = new PIXI.Text(x.name.replace(/\.\w+$/, ''), { fontFamily: 'system-ui, sans-serif', fontSize: 10, fill: 0x2d3748 });
+        t.anchor.set(0.5, 0); t.resolution = 2; lbl.addChild(t); nodeTxt.set(x, t);
+      }
+    }
+    // each link once (the append-both-directions links come through twice)
+    const seen = new Set(), uedges = [];
+    for (const e of md.edges) {
+      const key = e.a.path < e.b.path ? e.a.path + '\n' + e.b.path : e.b.path + '\n' + e.a.path;
+      if (!seen.has(key)) { seen.add(key); uedges.push(e); }
+    }
+
+    let hover = null, linkDrag = null, pan = null, dirty = true, simOn = true;
+    const dashed = (g, x1, y1, x2, y2, dash, gap) => {
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+      if (len < 1) return;
+      const ux = dx / len, uy = dy / len;
+      for (let s = 0; s < len; s += dash + gap) {
+        const e = Math.min(s + dash, len);
+        g.moveTo(x1 + ux * s, y1 + uy * s); g.lineTo(x1 + ux * e, y1 + uy * e);
+      }
+    };
+    const trace = (g, pts) => { // closed Catmull-Rom curve
+      const K = pts.length;
+      g.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 0; k < K; k++) {
+        const p0 = pts[(k + K - 1) % K], p1 = pts[k], p2 = pts[(k + 1) % K], p3 = pts[(k + 2) % K];
+        g.bezierCurveTo(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6, p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6, p2[0], p2[1]);
+      }
+      g.closePath();
+    };
+    const lit = (e) => [selected, hover && hover.path].some((p) => p && (e.a.path === p || e.b.path === p));
+
+    const draw = () => {
+      computeShapes(md);
+      applyCam();
+      gBlob.clear(); gLink.clear(); gNode.clear(); gTop.clear();
+      if (showAreas) {
+        for (const a of areaOrder) {
+          const c = areaCol.get(a), pts = a.shape.pts;
+          gBlob.lineStyle(0); gBlob.beginFill(c, 0.09); trace(gBlob, pts); gBlob.endFill();
+          gBlob.lineStyle(6, c, 0.07); trace(gBlob, pts);   // soft glow
+          gBlob.lineStyle(1.6, c, 0.6); trace(gBlob, pts);  // crisp edge
+          const t = areaTxt.get(a); t.position.set(a.shape.lx, a.shape.ly);
+        }
+      }
+      if (showLinks) {
+        gLink.lineStyle(1.4, 0x64748b, 0.55);
+        for (const e of uedges) if (!lit(e)) dashed(gLink, e.a.x, e.a.y, e.b.x, e.b.y, 3, 5);
+        gLink.lineStyle(2.4, 0xdd6b20, 0.95);
+        for (const e of uedges) if (lit(e)) dashed(gLink, e.a.x, e.a.y, e.b.x, e.b.y, 4, 4);
+      }
+      for (const x of md.nodes) {
+        const c = nodeCol.get(x), isSel = x.path === selected, isHov = hover === x;
+        if (isSel || isHov) { gNode.lineStyle(0); gNode.beginFill(0xdd6b20, isSel ? 0.28 : 0.16); gNode.drawCircle(x.x, x.y, x.r + 8); gNode.endFill(); }
+        gNode.lineStyle(0);
+        gNode.beginFill(0x1a202c, 0.14); gNode.drawCircle(x.x + 0.8, x.y + 1.8, x.r + 1.5); gNode.endFill(); // shadow
+        gNode.beginFill(0xffffff, 1); gNode.drawCircle(x.x, x.y, x.r + 1.8); gNode.endFill();               // ring
+        gNode.beginFill(c, 1); gNode.drawCircle(x.x, x.y, x.r); gNode.endFill();
+        gNode.beginFill(0xffffff, 0.35); gNode.drawCircle(x.x - x.r * 0.3, x.y - x.r * 0.35, x.r * 0.38); gNode.endFill(); // sheen
+        if (isSel) { gNode.lineStyle(2.4, 0xdd6b20, 1); gNode.drawCircle(x.x, x.y, x.r + 3.4); }
+        else if (x.path === current) { gNode.lineStyle(2.2, 0x1a202c, 1); gNode.drawCircle(x.x, x.y, x.r + 3.4); }
+        const t = nodeTxt.get(x);
+        if (t) {
+          t.position.set(x.x, x.y + x.r + 4);
+          t.style.fontWeight = isSel ? '700' : '400'; t.style.fill = isSel ? 0xc05621 : 0x2d3748;
+          t.visible = glCam.k > 0.45 || isSel || isHov;
+        }
+      }
+      for (const t of areaTxt.values()) t.visible = glCam.k > 0.25;
+      if (linkDrag && linkDrag.moved) {
+        gTop.lineStyle(2.4, 0xc05621, 1);
+        dashed(gTop, linkDrag.from.x, linkDrag.from.y, linkDrag.wx, linkDrag.wy, 3, 5);
+        const tg = hit(linkDrag.wx, linkDrag.wy);
+        if (tg && tg !== linkDrag.from) { gTop.lineStyle(2.4, 0xc05621, 1); gTop.drawCircle(tg.x, tg.y, tg.r + 5); }
+      }
+    };
+
+    const toWorld = (e) => {
+      const r = cv.getBoundingClientRect();
+      return { x: glCam.x + (e.clientX - r.left) / glCam.k, y: glCam.y + (e.clientY - r.top) / glCam.k };
+    };
+    function hit(wx, wy) {
+      for (let i = md.nodes.length - 1; i >= 0; i--) {
+        const x = md.nodes[i], dx = wx - x.x, dy = wy - x.y, pad = 3 / glCam.k;
+        if (dx * dx + dy * dy <= (x.r + pad) * (x.r + pad)) return x;
+        const t = nodeTxt.get(x);
+        if (t && t.visible && Math.abs(dx) <= t.width / 2 && wy >= x.y + x.r + 2 && wy <= x.y + x.r + 4 + t.height) return x;
+      }
+      return null;
+    }
+
+    const onDown = (e) => {
+      if (e.button !== 0) return;
+      const p = toWorld(e), n = hit(p.x, p.y);
+      if (n) { e.preventDefault(); linkDrag = { from: n, sx: e.clientX, sy: e.clientY, moved: false, wx: p.x, wy: p.y }; }
+      else { pan = { x: e.clientX, y: e.clientY }; cv.style.cursor = 'grabbing'; }
+    };
+    const onMove = (e) => {
+      if (linkDrag) {
+        if (!linkDrag.moved && Math.abs(e.clientX - linkDrag.sx) + Math.abs(e.clientY - linkDrag.sy) <= 4) return;
+        linkDrag.moved = true; cv.style.cursor = 'crosshair';
+        const p = toWorld(e); linkDrag.wx = p.x; linkDrag.wy = p.y; dirty = true;
+      } else if (pan) {
+        glCam.x -= (e.clientX - pan.x) / glCam.k; glCam.y -= (e.clientY - pan.y) / glCam.k;
+        pan = { x: e.clientX, y: e.clientY }; dirty = true;
+      } else if (e.target === cv) {
+        const p = toWorld(e), n = hit(p.x, p.y);
+        if (n !== hover) { hover = n; cv.style.cursor = n ? 'pointer' : 'grab'; dirty = true; }
+      }
+    };
+    const onUp = (e) => {
+      cv.style.cursor = hover ? 'pointer' : 'grab';
+      if (pan) { pan = null; return; }
+      if (!linkDrag) return;
+      const d = linkDrag; linkDrag = null; dirty = true;
+      if (!d.moved) { selectNode(d.from.path, true); return; }
+      const p = toWorld(e), target = hit(p.x, p.y);
+      if (target && target !== d.from) linkNotes(d.from.path, target.path);
+    };
+    const onDbl = (e) => { const p = toWorld(e), n = hit(p.x, p.y); if (n) { hideMap(); openNote(n.path); } };
+    const onWheel = (e) => {
+      e.preventDefault();
+      const p = toWorld(e), r = cv.getBoundingClientRect();
+      const k = Math.max(0.05, Math.min(8, glCam.k * (e.deltaY > 0 ? 1 / 1.15 : 1.15)));
+      glCam = { k, x: p.x - (e.clientX - r.left) / k, y: p.y - (e.clientY - r.top) / k };
+      dirty = true;
+    };
+    cv.addEventListener('mousedown', onDown);
+    cv.addEventListener('dblclick', onDbl);
+    cv.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+
+    app.ticker.add(() => {
+      if (simOn) {
+        let ke = 0;
+        for (let i = 0; i < 2; i++) ke = stepSim(md);
+        if (!((ke > 0.01 || md.alpha > 0.05) && md.ticks < 500)) { finalizeSim(md); simOn = false; }
+        dirty = true;
+      }
+      if (dirty) { dirty = false; draw(); }
+    });
+    glRedraw = () => { dirty = true; };
+    glTeardown = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      glRedraw = null;
+      app.destroy(true, { children: true });
+    };
+  }
+
   // Highlight a node on the map and in the file index, without redrawing the map (so a double
   // click can still open it).
   function selectNode(path) {
@@ -559,6 +883,7 @@
     const parts = path.split('/');
     for (let d = 1; d < parts.length; d++) collapsed.delete(parts.slice(0, d).join('/'));
     renderTree();
+    if (glRedraw) glRedraw();
     for (const el of $('map').querySelectorAll('[data-path]')) {
       el.classList.toggle('hl', el.dataset.path === path);
     }
