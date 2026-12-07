@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>orgonization</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#fafafa; --fg:#222; --mut:#777; --line:#ddd; --acc:#2b6cb0; --side:#f0f0f2; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui,sans-serif; color:var(--fg); background:var(--bg); display:flex; height:100vh; }
+  #side { width:300px; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  #side header { padding:10px; border-bottom:1px solid var(--line); }
+  #side h1 { font-size:16px; margin:0 0 6px; }
+  #root { color:var(--mut); font-size:12px; word-break:break-all; }
+  #filter { width:100%; padding:5px; margin-top:6px; }
+  #tree { overflow:auto; flex:1; padding:6px 0; font-size:13px; }
+  #tree .dir { font-weight:600; padding:2px 8px; cursor:pointer; user-select:none; }
+  #tree .file { padding:2px 8px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #tree .file:hover, #tree .dir:hover { background:#e2e2e8; }
+  #tree .file.sel { background:var(--acc); color:#fff; }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #bar { display:flex; gap:8px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--line); background:#fff; }
+  #bar .path { flex:1; color:var(--mut); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  button { padding:4px 12px; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; }
+  button.on { background:var(--acc); color:#fff; border-color:var(--acc); }
+  #msg { color:#b03030; font-size:13px; }
+  #view { flex:1; overflow:auto; padding:18px 28px; max-width:900px; }
+  #editor { flex:1; width:100%; border:0; padding:14px 20px; font:13px/1.5 ui-monospace,monospace; resize:none; outline:none; }
+  #activity { padding:18px 28px; overflow:auto; }
+  .hidden { display:none !important; }
+  #view h1,#view h2,#view h3 { border-bottom:1px solid var(--line); padding-bottom:3px; }
+  #view pre { background:#f0f0f2; padding:10px; overflow:auto; border-radius:4px; }
+  #view code { background:#f0f0f2; padding:1px 4px; border-radius:3px; }
+  #view pre code { padding:0; background:none; }
+  #view table { border-collapse:collapse; } #view td,#view th { border:1px solid var(--line); padding:3px 8px; }
+  #view blockquote { margin:0; padding-left:12px; border-left:3px solid var(--line); color:var(--mut); }
+  #view a { color:var(--acc); }
+  #view pre.plain { white-space:pre-wrap; }
+  svg text { font-size:10px; fill:var(--mut); }
+</style>
+</head>
+<body>
+<div id="side">
+  <header>
+    <h1>orgonization</h1>
+    <div id="root"></div>
+    <input id="filter" placeholder="filter files…">
+    <div style="margin-top:6px"><button id="btn-activity">Activity over time</button> <button id="btn-new">New note</button></div>
+  </header>
+  <div id="tree"></div>
+</div>
+<div id="main">
+  <div id="bar">
+    <span class="path" id="path">Choose a note</span>
+    <span id="msg"></span>
+    <button id="btn-view" class="on">View</button>
+    <button id="btn-edit">Edit</button>
+    <button id="btn-save" class="hidden">Save</button>
+  </div>
+  <div id="view"></div>
+  <textarea id="editor" class="hidden" spellcheck="false"></textarea>
+  <div id="activity" class="hidden"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

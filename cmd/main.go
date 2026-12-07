@@ -1,13 +1,20 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/je-sidestuff/orgonization/server"
+	"github.com/je-sidestuff/orgonization/ui"
 
 	"github.com/je-sidestuff/orgonization/templates"
 )
@@ -111,6 +118,83 @@ func handleOnce(logLevel slog.Level) {
 
 // dirEnvVar names the directory the agent works in when -dir is not given.
 const dirEnvVar = "ORGONIZATION_DIR"
+
+// Environment variables that choose which parts run. The UI and the file operations (the
+// "agent") are fully independent: either runs without the other.
+const (
+	uiEnvVar     = "ORGONIZATION_UI"      // "true" serves the UI alongside the agent
+	agentEnvVar  = "ORGONIZATION_AGENT"   // "false" runs without the file operations
+	uiPortEnvVar = "ORGONIZATION_UI_PORT" // the UI's port (default ui.DefaultPort)
+)
+
+func envBool(name string, def bool) bool {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return def
+}
+
+func defaultUIPort() string {
+	if p := os.Getenv(uiPortEnvVar); p != "" {
+		return p
+	}
+	return ui.DefaultPort
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+// notesDir is the directory the UI shows: the one the agent works in.
+func notesDir(dir string) string {
+	if dir == "" {
+		dir = os.Getenv(dirEnvVar)
+	}
+	if dir == "" {
+		dir = "~/notes"
+	}
+	abs, err := filepath.Abs(expandHome(dir))
+	if err != nil {
+		return expandHome(dir)
+	}
+	return abs
+}
+
+// handleRun runs the UI and/or the agent. They share nothing: the UI only reads and writes the
+// notes directory, as any other editor would.
+func handleRun(logLevel slog.Level, dir string, withUI, withAgent bool, uiPort string) {
+	if !withUI && !withAgent {
+		fmt.Fprintln(os.Stderr, "Nothing to run: both the UI and the agent are disabled.")
+		os.Exit(1)
+	}
+	if withUI {
+		logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		root := notesDir(dir)
+		if !withAgent {
+			if err := ui.Serve(ctx, root, uiPort, logger); err != nil {
+				logger.Error("UI stopped", slog.String("error", err.Error()))
+				os.Exit(1)
+			}
+			return
+		}
+		go func() {
+			// A UI failure must not take the file operations down.
+			if err := ui.Serve(ctx, root, uiPort, logger); err != nil {
+				logger.Error("UI stopped", slog.String("error", err.Error()))
+			}
+		}()
+	}
+	handleAgent(logLevel, dir)
+}
 
 func handleAgent(logLevel slog.Level, dir string) {
 
@@ -217,6 +301,8 @@ func main() {
 	Available Subcommands:
 	template: Outputs a specified populated template or performs a one-off processing of an IO file tree
 	agent:    Runs continuously as an agent, watching an IO file tree and performing updates according to its configuration
+	          (-ui also serves the UI; -no-agent serves only the UI)
+	ui:       Serves only the UI to view, navigate and edit the notes, with no file operations
 	server:   Runs as an agent backed by a server, allowing a client to make updates while IO file tree processing is conducted
 
 	Flags:
@@ -265,7 +351,20 @@ func main() {
 	var agentDir string
 	agentCmd.StringVar(&agentDir, "dir", "", "Directory to organize (default: $"+dirEnvVar+", else the default ~/.orgo and ~/notes)")
 
-	includeGitUsage := "Include '.git' directories, which are ignored by default (or set $" + templates.IncludeGitEnvVar + "=true)"
+	var withUI, noAgent bool
+	var uiPort string
+	agentCmd.BoolVar(&withUI, "ui", envBool(uiEnvVar, false), "Also serve the UI (or set $"+uiEnvVar+"=true)")
+	agentCmd.BoolVar(&noAgent, "no-agent", !envBool(agentEnvVar, true), "Do not run the file operations, only the UI (or set $"+agentEnvVar+"=false)")
+	agentCmd.StringVar(&uiPort, "ui-port", defaultUIPort(), "Port for the UI (or set $"+uiPortEnvVar+")")
+
+	// The ui subcommand: the viewer alone, with no file operations.
+	uiCmd := flag.NewFlagSet("ui", flag.ExitOnError)
+	uiCmd.StringVar(&logLevel, "log-level", "info", "set log level (debug, info, warn, error)")
+	var uiDir string
+	uiCmd.StringVar(&uiDir, "dir", "", "Notes directory to show (default: $"+dirEnvVar+", else ~/notes)")
+	uiCmd.StringVar(&uiPort, "port", defaultUIPort(), "Port for the UI (or set $"+uiPortEnvVar+")")
+
+	includeGitUsage :="Include '.git' directories, which are ignored by default (or set $" + templates.IncludeGitEnvVar + "=true)"
 	var includeGit bool
 	templateCmd.BoolVar(&includeGit, "include-git", false, includeGitUsage)
 	agentCmd.BoolVar(&includeGit, "include-git", false, includeGitUsage)
@@ -321,7 +420,14 @@ func main() {
 		// Configure log level after parsing flags
 		level := configureLogLevel(logLevel)
 
-		handleAgent(level, agentDir)
+		handleRun(level, agentDir, withUI, !noAgent, uiPort)
+
+	case "ui":
+		if err := uiCmd.Parse(os.Args[2:]); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		handleRun(configureLogLevel(logLevel), uiDir, true, false, uiPort)
 
 	case "server":
 		if err := serverCmd.Parse(os.Args[2:]); err != nil {

@@ -1,0 +1,116 @@
+package ui
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func setup(t *testing.T) (*Server, string) {
+	t.Helper()
+	root := t.TempDir()
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(filepath.Join(root, "collection", "inbox"), 0o755))
+	must(os.MkdirAll(filepath.Join(root, ".orgonization"), 0o755))
+	must(os.WriteFile(filepath.Join(root, "a.md"), []byte("# A\n"), 0o644))
+	must(os.WriteFile(filepath.Join(root, "collection", "inbox", "raw_input_2026-01-02.txt"), []byte("hello"), 0o644))
+	must(os.WriteFile(filepath.Join(root, ".orgonization", "status"), []byte("x"), 0o644))
+	must(os.WriteFile(filepath.Join(root, "image.png"), []byte("x"), 0o644))
+	return &Server{Root: root}, root
+}
+
+func do(h http.Handler, method, url, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(method, url, strings.NewReader(body)))
+	return rec
+}
+
+func TestListFilesSkipsHiddenAndNonNotes(t *testing.T) {
+	_, root := setup(t)
+	files, err := ListFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range files {
+		got = append(got, f.Path)
+	}
+	if strings.Join(got, ",") != "a.md,collection/inbox/raw_input_2026-01-02.txt" {
+		t.Fatalf("unexpected files: %v", got)
+	}
+}
+
+func TestReadWriteAndConflict(t *testing.T) {
+	s, root := setup(t)
+	h := s.Handler()
+
+	rec := do(h, "GET", "/api/file?path=a.md", "")
+	var f struct{ Content, ModTime string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &f)
+	if rec.Code != 200 || f.Content != "# A\n" {
+		t.Fatalf("read: %d %s", rec.Code, rec.Body)
+	}
+
+	// Saving without the base modTime is refused for an existing file.
+	if rec := do(h, "PUT", "/api/file?path=a.md", "x"); rec.Code != 409 {
+		t.Fatalf("expected conflict, got %d", rec.Code)
+	}
+	if rec := do(h, "PUT", "/api/file?path=a.md&baseModTime="+f.ModTime, "# New\n"); rec.Code != 200 {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "# New\n" {
+		t.Fatalf("content not saved: %q", b)
+	}
+
+	// A new file in a new directory.
+	if rec := do(h, "PUT", "/api/file?path=new/dir/n.md", "hi"); rec.Code != 200 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPathsAreConfined(t *testing.T) {
+	s, root := setup(t)
+	h := s.Handler()
+	outside := filepath.Join(filepath.Dir(root), "outside.md")
+	_ = os.WriteFile(outside, []byte("secret"), 0o644)
+	defer os.Remove(outside)
+	if err := os.Symlink(outside, filepath.Join(root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"../outside.md", "/etc/passwd", ".orgonization/status", "image.png", "link.md", "a/../../outside.md"} {
+		if rec := do(h, "GET", "/api/file?path="+p, ""); rec.Code == 200 {
+			t.Errorf("path %q was served", p)
+		}
+		if rec := do(h, "PUT", "/api/file?path="+p, "x"); rec.Code == 200 {
+			t.Errorf("path %q was written", p)
+		}
+	}
+}
+
+func TestActivityAndStatic(t *testing.T) {
+	s, _ := setup(t)
+	h := s.Handler()
+	var a []Activity
+	rec := do(h, "GET", "/api/activity", "")
+	_ = json.Unmarshal(rec.Body.Bytes(), &a)
+	found := false
+	for _, d := range a {
+		if d.Date == "2026-01-02" && d.InputBytes == 5 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("raw input not in activity: %s", rec.Body)
+	}
+	if rec := do(h, "GET", "/", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "orgonization") {
+		t.Fatalf("index not served: %d", rec.Code)
+	}
+}
