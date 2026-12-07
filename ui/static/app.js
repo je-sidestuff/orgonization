@@ -231,7 +231,7 @@
   let mapOn = false, mapData = null, view = null, mapSeq = 0;
   const SVGNS = 'http://www.w3.org/2000/svg';
 
-  function hideMap() { mapOn = false; $('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
+  function hideMap() { mapOn = false; stopSim(); $('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
 
   async function showMap() {
     if (!confirmLeave()) return;
@@ -322,36 +322,100 @@
     edges.forEach((e) => { deg.set(e.a, (deg.get(e.a) || 0) + 1); deg.set(e.b, (deg.get(e.b) || 0) + 1); });
     nodes.forEach((x) => { x.r = 5 + Math.min(7, Math.sqrt(deg.get(x) || 0) * 2); });
 
-    // Relaxation: links attract, nodes sharing a cell repel, everyone stays inside its folder cell.
-    const pull = +$('map-pull').value / 100 * 0.08;
-    const cells = new Map();
-    nodes.forEach((x) => { if (!cells.has(x.cell)) cells.set(x.cell, []); cells.get(x.cell).push(x); });
-    for (let it = 0; it < 150; it++) {
-      const cool = 1 - it / 150;
-      for (const e of edges) {
-        const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y;
-        e.a.x += dx * pull * cool; e.a.y += dy * pull * cool;
-        e.b.x -= dx * pull * cool; e.b.y -= dy * pull * cool;
-      }
-      for (const group of cells.values()) {
-        if (group.length > 300) continue; // keep huge folders cheap
-        for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
-          const a = group[i], b = group[j];
-          let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
-          const min = a.r + b.r + 14;
-          if (d >= min) continue;
-          if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
-          const push = (min - d) / 2 / d;
-          a.x -= dx * push; a.y -= dy * push; b.x += dx * push; b.y += dy * push;
-        }
-      }
-      for (const x of nodes) {
-        const c = x.cell, m = x.r + 2;
-        x.x = Math.min(Math.max(x.x, c.x + m), c.x + c.w - m);
-        x.y = Math.min(Math.max(x.y, c.y + m), c.y + c.h - m);
+    // Folder blobs: each node knows its chain of ancestor folders; a folder's members are all
+    // descendant nodes. The blob outline is derived from the members, so it squishes as they move.
+    areas.forEach((d) => { d.members = []; d.h = 0; });
+    (function walk(d, anc) {
+      d.files.forEach((f) => { f.anc = anc; f.vx = 0; f.vy = 0; anc.forEach((a) => a.members.push(f)); });
+      d.dirs.forEach((c) => walk(c, anc.concat([c])));
+    })(root, []);
+    (function height(d) { let h = 0; d.dirs.forEach((c) => { h = Math.max(h, height(c) + 1); }); d.h = h; return h; })(root);
+    mapData.W = W; mapData.H = H; mapData.areas = areas; mapData.nodes = nodes; mapData.edges = edges;
+    mapData.pull = +$('map-pull').value / 100;
+    mapData.alpha = 1; mapData.ticks = 0;
+    for (let i = 0; i < 40; i++) stepSim(mapData); // pre-settle so the first frame is already tidy
+  }
+
+  // ---- blob physics: cheap, heavily damped, cooling; settles within a few hundred ticks ----
+  let simRaf = 0;
+  function stopSim() { if (simRaf) cancelAnimationFrame(simRaf); simRaf = 0; }
+
+  function stepSim(md) {
+    const nodes = md.nodes, alpha = md.alpha, big = nodes.length > 400;
+    // links attract toward a rest length
+    for (const e of md.edges) {
+      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1;
+      const f = (d - 60) / d * 0.1 * md.pull * alpha;
+      e.a.vx += dx * f; e.a.vy += dy * f; e.b.vx -= dx * f; e.b.vy -= dy * f;
+    }
+    // cohesion: each node is drawn toward the centroid of every folder it is in
+    for (const a of md.areas) {
+      let cx = 0, cy = 0;
+      for (const m of a.members) { cx += m.x; cy += m.y; }
+      a.cx = cx / a.members.length; a.cy = cy / a.members.length;
+      for (const m of a.members) { m.vx += (a.cx - m.x) * 0.02 * alpha; m.vy += (a.cy - m.y) * 0.02 * alpha; }
+    }
+    // repulsion: the further apart two nodes are in the folder tree, the more room they keep
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const n = Math.min(a.anc.length, b.anc.length);
+        let s = 0; while (s < n && a.anc[s] === b.anc[s]) s++;
+        const k = Math.max(a.anc.length, b.anc.length) - s; // folder levels not shared
+        if (big && k > 0) continue;
+        const min = a.r + b.r + 14 + 34 * k;
+        let dx = b.x - a.x, dy = b.y - a.y;
+        if (Math.abs(dx) > min || Math.abs(dy) > min) continue;
+        let d = Math.hypot(dx, dy);
+        if (d >= min) continue;
+        if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
+        const push = (min - d) / d * 0.25;
+        a.vx -= dx * push; a.vy -= dy * push; b.vx += dx * push; b.vy += dy * push;
       }
     }
-    mapData.W = W; mapData.H = H; mapData.areas = areas; mapData.nodes = nodes; mapData.edges = edges;
+    // integrate with heavy damping and a speed cap; a weak pull to the middle keeps the map compact
+    let ke = 0;
+    const mx = md.W / 2, my = md.H / 2;
+    for (const x of nodes) {
+      x.vx += (mx - x.x) * 0.002 * alpha; x.vy += (my - x.y) * 0.002 * alpha;
+      x.vx *= 0.7; x.vy *= 0.7;
+      const sp = Math.hypot(x.vx, x.vy);
+      if (sp > 12) { x.vx *= 12 / sp; x.vy *= 12 / sp; }
+      x.x += x.vx; x.y += x.vy;
+      ke += x.vx * x.vx + x.vy * x.vy;
+    }
+    md.alpha = Math.max(0.02, alpha * 0.975);
+    md.ticks++;
+    return ke / Math.max(nodes.length, 1);
+  }
+
+  // Closed outline around a folder's members: sample radii by angle, smooth, draw as a smooth curve.
+  const BLOB_K = 28;
+  function blobShape(a) {
+    const pad = 14 + 12 * a.h;
+    const r = new Array(BLOB_K).fill(18 + pad);
+    for (let k = 0; k < BLOB_K; k++) {
+      const th = k / BLOB_K * 2 * Math.PI, ux = Math.cos(th), uy = Math.sin(th);
+      for (const m of a.members) {
+        const dx = m.x - a.cx, dy = m.y - a.cy, rm = m.r + pad;
+        const along = dx * ux + dy * uy, perp = Math.abs(-dx * uy + dy * ux);
+        if (perp < rm) r[k] = Math.max(r[k], along + Math.sqrt(rm * rm - perp * perp));
+      }
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      const c = r.slice();
+      for (let k = 0; k < BLOB_K; k++) r[k] = (c[(k + BLOB_K - 1) % BLOB_K] + 2 * c[k] + c[(k + 1) % BLOB_K]) / 4;
+    }
+    const pts = r.map((rr, k) => { const th = k / BLOB_K * 2 * Math.PI; return [a.cx + rr * Math.cos(th), a.cy + rr * Math.sin(th)]; });
+    let p = 'M' + pts[0][0].toFixed(1) + ',' + pts[0][1].toFixed(1);
+    for (let k = 0; k < BLOB_K; k++) { // Catmull-Rom to cubic bezier
+      const p0 = pts[(k + BLOB_K - 1) % BLOB_K], p1 = pts[k], p2 = pts[(k + 1) % BLOB_K], p3 = pts[(k + 2) % BLOB_K];
+      p += 'C' + (p1[0] + (p2[0] - p0[0]) / 6).toFixed(1) + ',' + (p1[1] + (p2[1] - p0[1]) / 6).toFixed(1) + ' ' +
+        (p2[0] - (p3[0] - p1[0]) / 6).toFixed(1) + ',' + (p2[1] - (p3[1] - p1[1]) / 6).toFixed(1) + ' ' +
+        p2[0].toFixed(1) + ',' + p2[1].toFixed(1);
+    }
+    return { d: p + 'Z', lx: a.cx, ly: a.cy - r[Math.round(BLOB_K * 0.75) % BLOB_K] + 12 };
   }
 
   function svgEl(name, attrs, text) {
@@ -372,14 +436,18 @@
     host.textContent = '';
     if (!mapData || !mapData.nodes.length) { host.innerHTML = '<p style="padding:20px;color:var(--mut)">No notes to map yet.</p>'; return; }
     if (reset || !view) view = { x: -20, y: -20, w: mapData.W + 40, h: mapData.H + 40 };
+    stopSim();
     const svg = svgEl('svg', { preserveAspectRatio: 'xMidYMid meet' });
     applyView(svg);
+    const blobEls = [], nodeEls = [];
     if ($('map-areas').checked) {
-      for (const a of mapData.areas) {
-        const r = a.rect;
-        svg.appendChild(svgEl('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 8, fill: 'hsla(' + hue(a.path.split('/')[0]) + ',50%,50%,0.07)', stroke: 'hsla(' + hue(a.path.split('/')[0]) + ',40%,40%,0.5)' }));
-        const t = svgEl('text', { x: r.x + 8, y: r.y + 14, class: 'al' }, a.name + '/');
-        svg.appendChild(t);
+      // outer folders first so nested blobs paint on top
+      for (const a of [...mapData.areas].sort((p, q) => p.path.split('/').length - q.path.split('/').length)) {
+        const hu = hue(a.path.split('/')[0]);
+        const p = svgEl('path', { fill: 'hsla(' + hu + ',50%,50%,0.08)', stroke: 'hsla(' + hu + ',40%,40%,0.5)', 'stroke-width': 1.2, 'pointer-events': 'none' });
+        const t = svgEl('text', { 'text-anchor': 'middle', class: 'al', 'pointer-events': 'none' }, a.name + '/');
+        svg.appendChild(p); svg.appendChild(t);
+        blobEls.push([a, p, t]);
       }
     }
     const lines = [];
@@ -434,13 +502,35 @@
       c.addEventListener('mouseenter', () => lines.forEach(([e, l]) => { const on = e.a === x || e.b === x; l.setAttribute('stroke', on ? '#c05621' : '#555'); l.setAttribute('stroke-width', on ? 2 : 1.2); l.setAttribute('opacity', on ? 1 : 0.7); }));
       c.addEventListener('mouseleave', () => lines.forEach(([, l]) => { l.setAttribute('stroke', '#555'); l.setAttribute('stroke-width', 1.2); l.setAttribute('opacity', 0.7); }));
       svg.appendChild(c);
+      let t = null;
       if (showLabels) {
-        const t = svgEl('text', { x: x.x, y: x.y + x.r + 10, 'text-anchor': 'middle', class: 'nl' + (x.path === selected ? ' hl' : '') }, x.name.replace(/\.\w+$/, ''));
+        t = svgEl('text', { 'text-anchor': 'middle', class: 'nl' + (x.path === selected ? ' hl' : '') }, x.name.replace(/\.\w+$/, ''));
         t.__node = x; t.dataset.path = x.path;
         t.addEventListener('mousedown', (e) => startLink(x, e));
         svg.appendChild(t);
       }
+      nodeEls.push([x, c, t]);
     }
+    // push current simulation state into the DOM; called every animation frame while blobs move
+    const sync = () => {
+      for (const [a, p, t] of blobEls) { const b = blobShape(a); p.setAttribute('d', b.d); t.setAttribute('x', b.lx); t.setAttribute('y', b.ly); }
+      for (const [x, c, t] of nodeEls) {
+        c.setAttribute('cx', x.x); c.setAttribute('cy', x.y);
+        if (t) { t.setAttribute('x', x.x); t.setAttribute('y', x.y + x.r + 10); }
+      }
+      for (const [e, l] of lines) { l.setAttribute('x1', e.a.x); l.setAttribute('y1', e.a.y); l.setAttribute('x2', e.b.x); l.setAttribute('y2', e.b.y); }
+    };
+    sync();
+    const md = mapData;
+    const frame = () => {
+      simRaf = 0;
+      if (mapData !== md || !mapOn) return;
+      let ke = 0;
+      for (let i = 0; i < 2; i++) ke = stepSim(md);
+      sync();
+      if ((ke > 0.01 || md.alpha > 0.05) && md.ticks < 500) simRaf = requestAnimationFrame(frame); // else: settled
+    };
+    simRaf = requestAnimationFrame(frame);
     // pan and zoom
     let drag = null;
     svg.addEventListener('mousedown', (e) => { drag = { x: e.clientX, y: e.clientY }; svg.moved = false; });
