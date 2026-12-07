@@ -261,6 +261,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, l)
 	})
 	mux.HandleFunc("/api/file", s.handleFile)
+	mux.HandleFunc("/api/link", s.handleLink)
 
 	sub, _ := fs.Sub(staticFiles, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
@@ -308,9 +309,99 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		info, _ := os.Stat(full)
 		s.log("Saved note", slog.String("path", full))
 		writeJSON(w, 200, map[string]string{"modTime": info.ModTime().Format(time.RFC3339Nano)})
+	case http.MethodDelete:
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			httpError(w, 404, "no such file")
+			return
+		}
+		if err := os.Remove(full); err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+		s.log("Deleted note", slog.String("path", full))
+		writeJSON(w, 200, map[string]string{"deleted": r.URL.Query().Get("path")})
 	default:
 		httpError(w, 405, "method not allowed")
 	}
+}
+
+// handleLink records a link between two notes: POST /api/link?from=<path>&to=<path>.
+func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		httpError(w, 405, "method not allowed")
+		return
+	}
+	from, to := r.URL.Query().Get("from"), r.URL.Query().Get("to")
+	if err := s.LinkNotes(from, to, time.Now()); err != nil {
+		httpError(w, 400, err.Error())
+		return
+	}
+	s.log("Linked notes", slog.String("from", from), slog.String("to", to))
+	writeJSON(w, 200, map[string]string{"from": from, "to": to})
+}
+
+// mdLink builds a markdown link from the note at fromPath to the note at toPath (both
+// slash-separated, relative to the notes directory).
+func mdLink(fromPath, toPath string) string {
+	rel, err := filepath.Rel(filepath.FromSlash(path.Dir(fromPath)), filepath.FromSlash(toPath))
+	if err != nil {
+		rel = filepath.FromSlash(toPath)
+	}
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	esc := strings.NewReplacer("(", "%28", ")", "%29")
+	for i, sg := range segs {
+		segs[i] = esc.Replace(url.PathEscape(sg))
+	}
+	text := strings.NewReplacer("[", "", "]", "").Replace(path.Base(toPath))
+	return "[" + text + "](" + strings.Join(segs, "/") + ")"
+}
+
+// appendLine adds a line at the bottom of a note, separated from prose by a blank line (but
+// consecutive link lines stay together).
+func appendLine(full, line string) error {
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return err
+	}
+	text := string(b)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	if trimmed := strings.TrimRight(text, "\n"); trimmed != "" {
+		last := trimmed[strings.LastIndexByte(trimmed, '\n')+1:]
+		if !strings.HasPrefix(last, "Linked to ") && !strings.HasPrefix(last, "Linked from ") {
+			text += "\n"
+		}
+	}
+	return writeAtomic(full, []byte(text+line+"\n"))
+}
+
+// LinkNotes appends "Linked to <link> at <timestamp>" to the from note and "Linked from <link>
+// at <timestamp>" to the to note.
+func (s *Server) LinkNotes(from, to string, at time.Time) error {
+	from, to = strings.TrimPrefix(from, "/"), strings.TrimPrefix(to, "/")
+	fromFull, err := s.resolve(from)
+	if err != nil {
+		return err
+	}
+	toFull, err := s.resolve(to)
+	if err != nil {
+		return err
+	}
+	if path.Clean(from) == path.Clean(to) {
+		return errors.New("cannot link a note to itself")
+	}
+	for _, f := range []string{fromFull, toFull} {
+		if info, err := os.Stat(f); err != nil || !info.Mode().IsRegular() {
+			return errors.New("both notes must exist")
+		}
+	}
+	ts := at.UTC().Format(time.RFC3339)
+	if err := appendLine(fromFull, "Linked to "+mdLink(from, to)+" at "+ts); err != nil {
+		return err
+	}
+	return appendLine(toFull, "Linked from "+mdLink(to, from)+" at "+ts)
 }
 
 func (s *Server) log(msg string, args ...any) {

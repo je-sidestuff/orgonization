@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  let files = [], current = null, modTime = '', dirty = false, mode = 'view';
+  let files = [], current = null, modTime = '', dirty = false, mode = 'view', selected = null;
   const collapsed = new Set();
 
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
@@ -110,11 +110,14 @@
       }
       if (hide) continue;
       const el = document.createElement('div');
-      el.className = 'file' + (file.path === current ? ' sel' : '');
+      el.className = 'file' + (file.path === current ? ' sel' : '') + (file.path === selected ? ' hl' : '');
       el.style.paddingLeft = (8 + (parts.length - 1) * 12) + 'px';
       el.textContent = parts[parts.length - 1];
       el.title = file.path;
-      el.onclick = () => openNote(file.path);
+      el.dataset.path = file.path;
+      // On the map a single click highlights the node; a double click opens the note.
+      el.onclick = () => { if (mapOn) selectNode(file.path, false); else openNote(file.path); };
+      el.ondblclick = () => { if (mapOn) { hideMap(); openNote(file.path); } };
       tree.appendChild(el);
     }
   }
@@ -387,14 +390,56 @@
       }
     }
     const showLabels = $('map-labels').checked;
+    let linkDrag = null; // {from, line, x, y, moved}
+    const toSvg = (e) => {
+      const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+      return pt.matrixTransform(svg.getScreenCTM().inverse());
+    };
+    const startLink = (x, e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation(); e.preventDefault();
+      linkDrag = { from: x, sx: e.clientX, sy: e.clientY, line: null, moved: false };
+    };
+    svg.addEventListener('mousemove', (e) => {
+      if (!linkDrag) return;
+      if (!linkDrag.moved && Math.abs(e.clientX - linkDrag.sx) + Math.abs(e.clientY - linkDrag.sy) <= 4) return;
+      linkDrag.moved = true;
+      const p = toSvg(e);
+      if (!linkDrag.line) {
+        linkDrag.line = svgEl('line', { x1: linkDrag.from.x, y1: linkDrag.from.y, x2: p.x, y2: p.y, stroke: '#c05621', 'stroke-width': 2, 'stroke-dasharray': '2 4', 'stroke-linecap': 'round', 'pointer-events': 'none' });
+        svg.appendChild(linkDrag.line);
+        svg.classList.add('drag');
+      }
+      linkDrag.line.setAttribute('x2', p.x); linkDrag.line.setAttribute('y2', p.y);
+    });
+    const endLink = (e) => {
+      if (!linkDrag) return;
+      const d = linkDrag; linkDrag = null;
+      if (d.line) d.line.remove();
+      svg.classList.remove('drag');
+      if (!d.moved) { selectNode(d.from.path, true); return; }
+      svg.moved = true;
+      const t = document.elementFromPoint(e.clientX, e.clientY);
+      const target = t && t.__node;
+      if (target && target !== d.from) linkNotes(d.from.path, target.path);
+    };
+    window.addEventListener('mouseup', endLink);
+    svg.addEventListener('dblclick', (e) => { const n = e.target.__node; if (n) { hideMap(); openNote(n.path); } });
+
     for (const x of mapData.nodes) {
-      const c = svgEl('circle', { cx: x.x, cy: x.y, r: x.r, class: 'n' + (x.path === current ? ' sel' : ''), fill: 'hsl(' + hue(x.top) + ',55%,50%)' });
+      const c = svgEl('circle', { cx: x.x, cy: x.y, r: x.r, class: 'n' + (x.path === current ? ' sel' : '') + (x.path === selected ? ' hl' : ''), fill: 'hsl(' + hue(x.top) + ',55%,50%)' });
+      c.__node = x; c.dataset.path = x.path;
+      c.addEventListener('mousedown', (e) => startLink(x, e));
       c.appendChild(svgEl('title', {}, x.path));
       c.addEventListener('mouseenter', () => lines.forEach(([e, l]) => { const on = e.a === x || e.b === x; l.setAttribute('stroke', on ? '#c05621' : '#555'); l.setAttribute('stroke-width', on ? 2 : 1.2); l.setAttribute('opacity', on ? 1 : 0.7); }));
       c.addEventListener('mouseleave', () => lines.forEach(([, l]) => { l.setAttribute('stroke', '#555'); l.setAttribute('stroke-width', 1.2); l.setAttribute('opacity', 0.7); }));
-      c.addEventListener('click', () => { if (!svg.moved) { hideMap(); openNote(x.path); } });
       svg.appendChild(c);
-      if (showLabels) svg.appendChild(svgEl('text', { x: x.x, y: x.y + x.r + 10, 'text-anchor': 'middle', class: 'nl' }, x.name.replace(/\.\w+$/, '')));
+      if (showLabels) {
+        const t = svgEl('text', { x: x.x, y: x.y + x.r + 10, 'text-anchor': 'middle', class: 'nl' + (x.path === selected ? ' hl' : '') }, x.name.replace(/\.\w+$/, ''));
+        t.__node = x; t.dataset.path = x.path;
+        t.addEventListener('mousedown', (e) => startLink(x, e));
+        svg.appendChild(t);
+      }
     }
     // pan and zoom
     let drag = null;
@@ -417,7 +462,59 @@
     host.appendChild(svg);
   }
 
+  // Highlight a node on the map and in the file index, without redrawing the map (so a double
+  // click can still open it).
+  function selectNode(path) {
+    selected = path;
+    const parts = path.split('/');
+    for (let d = 1; d < parts.length; d++) collapsed.delete(parts.slice(0, d).join('/'));
+    renderTree();
+    for (const el of $('map').querySelectorAll('[data-path]')) {
+      el.classList.toggle('hl', el.dataset.path === path);
+    }
+    for (const el of $('tree').querySelectorAll('.file')) {
+      if (el.dataset.path === path) el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  async function deleteNote() {
+    const path = mapOn ? selected : current;
+    if (!path) { msg(mapOn ? 'Select a node on the map first' : 'Open a note first'); return; }
+    if (path === current && dirty && !confirm('This note has unsaved changes. Delete it anyway?')) return;
+    if (!confirm('Delete ' + path + '? This cannot be undone.')) return;
+    try {
+      await api('api/file?path=' + encodeURIComponent(path), { method: 'DELETE' });
+    } catch (e) { msg(e.message); return; }
+    if (path === selected) selected = null;
+    if (path === current) {
+      current = null; dirty = false; modTime = '';
+      $('editor').value = ''; $('view').innerHTML = '';
+      history.replaceState(null, '', location.pathname);
+      if (!mapOn) $('path').textContent = 'Choose a note';
+      $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
+    }
+    msg('Deleted ' + path);
+    await loadFiles();
+  }
+
+  // Dragging from one node to another appends "Linked to"/"Linked from" lines to the two notes.
+  async function linkNotes(from, to) {
+    try {
+      await api('api/link?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to), { method: 'POST' });
+    } catch (e) { msg(e.message); return; }
+    msg('Linked ' + from + ' → ' + to);
+    // keep the open note's copy in step with the lines just appended to it
+    if (current === from || current === to) {
+      try {
+        const f = await api('api/file?path=' + encodeURIComponent(current));
+        $('editor').value = f.content; modTime = f.modTime; dirty = false;
+      } catch (e) { msg(e.message); }
+    }
+    await loadFiles();
+  }
+
   // ---- wiring ----
+  $('btn-delete').onclick = deleteNote;
   $('btn-map').onclick = () => { mapOn ? (hideMap(), current !== null ? setMode(mode) : null) : showMap(); };
   $('map-pull').onchange = () => { if (mapOn && mapData) { layoutMap(); renderMap(false); } };
   for (const id of ['map-areas', 'map-links', 'map-labels']) $(id).onchange = () => { if (mapOn && mapData) renderMap(false); };

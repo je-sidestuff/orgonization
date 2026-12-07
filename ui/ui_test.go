@@ -129,3 +129,48 @@ func TestLinksResolveRelativeAndSkipExternal(t *testing.T) {
 		t.Fatalf("unexpected links: %+v", links)
 	}
 }
+
+func TestDeleteNote(t *testing.T) {
+	s, root := setup(t)
+	h := s.Handler()
+	if rec := do(h, "DELETE", "/api/file?path=a.md", ""); rec.Code != 200 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a.md")); !os.IsNotExist(err) {
+		t.Fatal("a.md should be gone")
+	}
+	if rec := do(h, "DELETE", "/api/file?path=a.md", ""); rec.Code != 404 {
+		t.Fatalf("second delete: %d", rec.Code)
+	}
+	if rec := do(h, "DELETE", "/api/file?path=../x.md", ""); rec.Code != 400 {
+		t.Fatalf("escape: %d", rec.Code)
+	}
+	if rec := do(h, "DELETE", "/api/file?path=image.png", ""); rec.Code != 400 {
+		t.Fatalf("non-note: %d", rec.Code)
+	}
+}
+
+func TestLinkNotes(t *testing.T) {
+	s, root := setup(t)
+	h := s.Handler()
+	if rec := do(h, "POST", "/api/link?from=a.md&to=collection/inbox/raw_input_2026-01-02.txt", ""); rec.Code != 200 {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	a, _ := os.ReadFile(filepath.Join(root, "a.md"))
+	if !strings.Contains(string(a), "Linked to [raw_input_2026-01-02.txt](collection/inbox/raw_input_2026-01-02.txt) at ") {
+		t.Fatalf("a.md: %q", a)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "collection", "inbox", "raw_input_2026-01-02.txt"))
+	if !strings.Contains(string(b), "Linked from [a.md](../../a.md) at ") {
+		t.Fatalf("target: %q", b)
+	}
+	if rec := do(h, "POST", "/api/link?from=a.md&to=a.md", ""); rec.Code != 400 {
+		t.Fatalf("self link: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/api/link?from=a.md&to=missing.md", ""); rec.Code != 400 {
+		t.Fatalf("missing: %d", rec.Code)
+	}
+	if rec := do(h, "GET", "/api/link?from=a.md&to=b.md", ""); rec.Code != 405 {
+		t.Fatalf("method: %d", rec.Code)
+	}
+}
