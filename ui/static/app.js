@@ -124,18 +124,39 @@
 
   function confirmLeave() { return !dirty || confirm('Discard unsaved changes?'); }
 
-  async function openNote(path) {
-    if (!confirmLeave()) return;
+  // Back/forward history: only *opening* a note counts as a move. Selecting a
+  // node on the map or a file in the index while the map is showing does not.
+  const navHist = [];
+  let navIdx = -1;
+  function navUpdate() {
+    $('btn-back').disabled = navIdx <= 0;
+    $('btn-fwd').disabled = navIdx >= navHist.length - 1;
+  }
+  async function navGo(step) {
+    const i = navIdx + step;
+    if (i < 0 || i >= navHist.length) return;
+    if (await openNote(navHist[i], true)) { navIdx = i; navUpdate(); }
+  }
+
+  async function openNote(path, fromNav) {
+    if (!confirmLeave()) return false;
     msg('');
     try {
       const f = await api('api/file?path=' + encodeURIComponent(path));
+      if (!fromNav && navHist[navIdx] !== path) {
+        navHist.length = navIdx + 1;
+        navHist.push(path);
+        navIdx = navHist.length - 1;
+        navUpdate();
+      }
       current = path; modTime = f.modTime; dirty = false;
       $('editor').value = f.content;
       $('path').textContent = path;
       location.hash = encodeURIComponent(path);
       setMode(mode === 'edit' ? 'edit' : 'view');
       renderTree();
-    } catch (e) { msg(e.message); }
+      return true;
+    } catch (e) { msg(e.message); return false; }
   }
 
   function resolveRel(href) {
@@ -979,6 +1000,11 @@
     if (files.some((f) => f.path === p)) selectNode(p); else msg('No such note: ' + a.dataset.note);
   });
   $('btn-delete').onclick = deleteNote;
+  $('btn-back').onclick = () => navGo(-1);
+  $('btn-fwd').onclick = () => navGo(1);
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); navGo(e.key === 'ArrowLeft' ? -1 : 1); }
+  });
   $('btn-map').onclick = () => { mapOn ? (hideMap(), current !== null ? setMode(mode) : null) : showMap(); };
   $('map-pull').onchange = () => { if (mapOn && mapData) { layoutMap(); renderMap(false); } };
   for (const id of ['map-areas', 'map-links', 'map-labels']) $(id).onchange = () => { if (mapOn && mapData) renderMap(false); };

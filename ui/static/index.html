@@ -41,6 +41,8 @@
   #tree .file.hl { background:#fbd38d; }
   #tree .file.sel.hl { background:var(--acc); outline:2px solid #c05621; }
   #btn-delete { color:#b03030; }
+  #nav { display:inline-flex; gap:2px; margin-left:8px; }
+  #nav button:disabled { opacity:.35; cursor:default; }
   #map svg text.al { font-size:11px; font-weight:600; fill:var(--mut); pointer-events:none; }
   #map circle.n { cursor:pointer; stroke:#fff; stroke-width:1.5; }
   #map circle.n.sel { stroke:#000; stroke-width:2.5; }
@@ -94,6 +96,7 @@
     <button id="btn-edit">Edit</button>
     <button id="btn-save" class="hidden">Save</button>
     <button id="btn-delete" title="Delete the open note (or the selected node on the map)">Delete</button>
+    <span id="nav"><button id="btn-back" title="Back to the previously opened note (Alt+Left)" disabled>◀</button><button id="btn-fwd" title="Forward to the next opened note (Alt+Right)" disabled>▶</button></span>
   </div>
   <div id="view"></div>
   <textarea id="editor" class="hidden" spellcheck="false"></textarea>
