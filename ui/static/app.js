@@ -232,7 +232,7 @@
   const SVGNS = 'http://www.w3.org/2000/svg';
 
   let glTeardown = null, glRedraw = null;
-  function hideMap() { mapOn = false; stopSim(); if (glTeardown) { glTeardown(); glTeardown = null; }$('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
+  function hideMap() { mapOn = false; $('preview').classList.add('hidden'); stopSim(); if (glTeardown) { glTeardown(); glTeardown = null; }$('map').classList.add('hidden'); $('btn-map').classList.remove('on'); }
 
   async function showMap() {
     if (!confirmLeave()) return;
@@ -887,6 +887,8 @@
   // click can still open it).
   function selectNode(path) {
     selected = path;
+    previewClosed = false;
+    showPreview();
     const parts = path.split('/');
     for (let d = 1; d < parts.length; d++) collapsed.delete(parts.slice(0, d).join('/'));
     renderTree();
@@ -899,6 +901,27 @@
     }
   }
 
+  // ---- floating note preview (right-hand side of the map pane) ----
+  let previewClosed = false, previewMin = false, previewPath = null, previewSeq = 0;
+
+  async function showPreview() {
+    const box = $('preview');
+    if (!mapOn || !selected || previewClosed) { box.classList.add('hidden'); return; }
+    const path = selected, seq = ++previewSeq;
+    previewPath = path;
+    box.classList.remove('hidden');
+    box.classList.toggle('min', previewMin);
+    $('pv-title').textContent = path;
+    $('pv-body').innerHTML = '<p style="color:var(--mut)">Loading…</p>';
+    try {
+      const f = await api('api/file?path=' + encodeURIComponent(path));
+      if (seq !== previewSeq) return;
+      $('pv-body').innerHTML = /\.txt$/i.test(path) ? '<pre class="plain">' + esc(f.content) + '</pre>' : markdown(f.content);
+    } catch (e) {
+      if (seq === previewSeq) $('pv-body').textContent = e.message;
+    }
+  }
+
   async function deleteNote() {
     const path = mapOn ? selected : current;
     if (!path) { msg(mapOn ? 'Select a node on the map first' : 'Open a note first'); return; }
@@ -907,7 +930,7 @@
     try {
       await api('api/file?path=' + encodeURIComponent(path), { method: 'DELETE' });
     } catch (e) { msg(e.message); return; }
-    if (path === selected) selected = null;
+    if (path === selected) { selected = null; $('preview').classList.add('hidden'); }
     if (path === current) {
       current = null; dirty = false; modTime = '';
       $('editor').value = ''; $('view').innerHTML = '';
@@ -936,6 +959,25 @@
   }
 
   // ---- wiring ----
+  $('pv-min').onclick = () => {
+    previewMin = !previewMin;
+    $('preview').classList.toggle('min', previewMin);
+    $('pv-min').textContent = previewMin ? '▢' : '–';
+    $('pv-min').title = previewMin ? 'Restore' : 'Minimize';
+  };
+  $('pv-close').onclick = () => { previewClosed = true; $('preview').classList.add('hidden'); };
+  $('pv-open').onclick = () => { if (previewPath) { const p = previewPath; hideMap(); openNote(p); } };
+  $('pv-body').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-note]');
+    if (!a) return;
+    e.preventDefault();
+    const parts = [];
+    const href = decodeURIComponent(a.dataset.note).split('#')[0];
+    if (!href.startsWith('/')) parts.push(...(previewPath || '').split('/').slice(0, -1));
+    for (const s of href.split('/')) { if (s === '..') parts.pop(); else if (s && s !== '.') parts.push(s); }
+    const p = parts.join('/');
+    if (files.some((f) => f.path === p)) selectNode(p); else msg('No such note: ' + a.dataset.note);
+  });
   $('btn-delete').onclick = deleteNote;
   $('btn-map').onclick = () => { mapOn ? (hideMap(), current !== null ? setMode(mode) : null) : showMap(); };
   $('map-pull').onchange = () => { if (mapOn && mapData) { layoutMap(); renderMap(false); } };
