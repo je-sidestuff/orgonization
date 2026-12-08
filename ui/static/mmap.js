@@ -337,11 +337,11 @@
       '<button data-a="undo" disabled>Undo</button><button data-a="add">Add child</button><button data-a="ren">Rename</button><button data-a="del">Delete node</button>' +
       '<button data-a="save" class="on">Save</button><button data-a="cancel">Cancel</button></div>' +
       '<div class="mm-body"><div class="mm-cv"></div><textarea class="mm-yaml" spellcheck="false"></textarea></div>' +
-      '<div class="mm-hint">Click a node to select it, then use its handles: + adds a child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent · double-click to rename · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
+      '<div class="mm-hint">Click a node to select it, then use its handles: + adds an unnamed child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent · double-click a node to rename it in place · click a dotted line to select it, then − (or Delete) removes it · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
       '</div>';
     document.body.appendChild(ov);
     const cvBox = ov.querySelector('.mm-cv'), ta = ov.querySelector('.mm-yaml'), st = ov.querySelector('.mm-st');
-    let model, g, selected = null, alpha = 1, raf = 0, dirtyText = false, closed = false;
+    let model, g, selected = null, selLink = null, alpha = 1, raf = 0, dirtyText = false, closed = false;
     const HISTORY = 16;
     let cur = '', hist = [];
     const undoBtn = ov.querySelector('[data-a="undo"]');
@@ -385,10 +385,12 @@
       const hex = (s) => parseInt(s.slice(1), 16);
       draw = function (drag) {
         world.position.set(view.x, view.y); world.scale.set(view.k);
+        try { app.renderer.background.color = isDark() ? 0x1b1e25 : 0xffffff; } catch (e) { /* older Pixi */ }
         gfx.clear();
         g.edges.forEach(([a, c]) => { gfx.lineStyle(2.5, hex(color(c)), 0.55); gfx.moveTo(a.x, a.y); gfx.lineTo(c.x, c.y); });
         gfx.lineStyle(0);
         g.dotted.forEach(([a, c]) => dashed(gfx, a, c, 0xc05621, 1.6, 2, 5));
+        if (validLink()) { gfx.lineStyle(7 / view.k + 2, 0xc05621, 0.3); gfx.moveTo(selLink[0].x, selLink[0].y); gfx.lineTo(selLink[1].x, selLink[1].y); gfx.lineStyle(0); }
         if (drag) dashed(gfx, drag.from, drag.to, drag.up ? 0x2b6cb0 : 0xc05621, drag.up ? 3 : 2.2, drag.up ? 12 : 5, drag.up ? 0 : 4);
         const live = new Set();
         g.nodes.forEach((n) => {
@@ -411,13 +413,14 @@
         const dpr = window.devicePixelRatio || 1, w = cssW(), h = cssH();
         if (cv2.width !== w * dpr || cv2.height !== h * dpr) { cv2.width = w * dpr; cv2.height = h * dpr; cv2.style.width = w + 'px'; cv2.style.height = h + 'px'; }
         const ctx = cv2.getContext('2d');
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = isDark() ? '#1b1e25' : '#fff'; ctx.fillRect(0, 0, w, h);
         ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
         g.edges.forEach(([a, c]) => { ctx.strokeStyle = color(c); ctx.globalAlpha = 0.55; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); });
         ctx.globalAlpha = 1; ctx.strokeStyle = '#c05621'; ctx.lineWidth = 1.6; ctx.setLineDash([2, 5]);
         g.dotted.forEach(([a, c]) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); });
         if (drag) { ctx.beginPath(); ctx.moveTo(drag.from.x, drag.from.y); ctx.lineTo(drag.to.x, drag.to.y); ctx.stroke(); }
         ctx.setLineDash([]);
+        if (validLink()) { ctx.globalAlpha = 0.3; ctx.lineWidth = 7 / view.k + 2; ctx.beginPath(); ctx.moveTo(selLink[0].x, selLink[0].y); ctx.lineTo(selLink[1].x, selLink[1].y); ctx.stroke(); ctx.globalAlpha = 1; }
         g.nodes.forEach((n) => {
           ctx.fillStyle = color(n); rrect(ctx, n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, n.h / 2); ctx.fill();
           if (selected === n) { ctx.strokeStyle = '#000'; ctx.lineWidth = 3; ctx.stroke(); }
@@ -450,7 +453,30 @@
       else if (h.kind === 'link') c.dot(h.x, h.y, 2.8 * u, line);
       else { c.line(h.x - 5 * u, h.y + 3 * u, h.x, h.y - 3 * u, line, 2 * u); c.line(h.x, h.y - 3 * u, h.x + 5 * u, h.y + 3 * u, line, 2 * u); }
     }
-    function drawHandles(c) { handles(selected).forEach((h) => glyph(c, h, h.kind === 'del' ? '#b03030' : '#2d3748')); }
+    function drawHandles(c) {
+      handles(selected).forEach((h) => glyph(c, h, h.kind === 'del' ? '#b03030' : '#2d3748'));
+      const lh = linkHandle(); if (lh) glyph(c, lh, '#b03030');
+    }
+    // ---- selectable dotted lines: click one to select it; its "-" handle (or Delete) removes it
+    function validLink() {
+      if (selLink && !(g.nodes.includes(selLink[0]) && g.nodes.includes(selLink[1]) && g.dotted.some(([a, b]) => (a === selLink[0] && b === selLink[1]) || (a === selLink[1] && b === selLink[0])))) selLink = null;
+      return selLink;
+    }
+    function linkHandle() {
+      if (!validLink()) return null;
+      const [a, b] = selLink;
+      return { kind: 'del', x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, r: HR / view.k };
+    }
+    function pickLink(wx, wy) {
+      const tol = 7 / view.k;
+      for (const [a, b] of g.dotted) {
+        const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((wx - a.x) * dx + (wy - a.y) * dy) / l2));
+        if (Math.hypot(wx - (a.x + t * dx), wy - (a.y + t * dy)) <= tol) return [a, b];
+      }
+      return null;
+    }
+    const isDark = () => document.body.classList.contains('dark');
     const hexN = (s) => parseInt(s.slice(1), 16);
     const pixiPen = {
       circle: (x, y, r) => { gfx.lineStyle(1.5 / view.k, 0x2d3748, 1); gfx.beginFill(0xffffff); gfx.drawCircle(x, y, r); gfx.endFill(); },
@@ -474,6 +500,10 @@
       }
     }
 
+    { const rawDraw = draw; draw = function (d) { rawDraw(d); placeRename(); }; } // keep the rename box on its node
+    const onTheme = () => { if (!closed) draw(null); };
+    window.addEventListener('orgo-theme', onTheme);
+
     // ---- animation: physics runs while it is cooling, or while something is dragged
     let dragState = null;
     function frame() {
@@ -496,8 +526,12 @@
     const el = hasPixi ? app.view : cv2;
     function pt(e) { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
     el.addEventListener('pointerdown', (e) => {
+      endRename(true);
       const p = pt(e), w = toWorld(p.x, p.y), hh = hitHandle(w.x, w.y), n = hh ? null : pick(w.x, w.y);
       el.setPointerCapture(e.pointerId);
+      const lh = !hh && !n ? linkHandle() : null;
+      if (lh && Math.hypot(w.x - lh.x, w.y - lh.y) <= lh.r + 2 / view.k) { unlink(selLink[0], selLink[1]); return; }
+      if (hh || n) selLink = null;
       if (hh) {
         if (hh.kind === 'add') add();
         else if (hh.kind === 'del') delNode(selected);
@@ -506,6 +540,7 @@
         selected = n;
         dragState = { node: n, link: e.shiftKey, at: { x: w.x, y: w.y }, moved: false, ox: n.x - w.x, oy: n.y - w.y };
         if (!e.shiftKey) n.pin = true;
+      } else if ((selLink = pickLink(w.x, w.y))) { selected = null; draw(null); return; // a dotted line was clicked
       } else { selected = null; dragState = { pan: true, sx: p.x, sy: p.y, vx: view.x, vy: view.y }; }
       kick();
     });
@@ -561,28 +596,62 @@
       } else a.links.push(ref(b));
       sync(); reflow(); status('');
     }
-    function add() {
+    function add() { // a new, unnamed child: double-click it to name it
       const p = selected || model.root;
-      const t = prompt('Text of the new node under "' + p.text + '":');
-      if (!t) return;
       snap();
-      const n = { text: t, id: '', links: [], children: [] };
+      const n = { text: '', id: '', links: [], children: [] };
       p.children.push(n);
       n.x = p.x + 60; n.y = p.y + 40;
-      selected = n;
+      selected = n; selLink = null;
       sync(); reflow();
+    }
+    // In-place rename: a text box laid over the node (no browser prompt).
+    let renaming = null;
+    function placeRename() {
+      if (!renaming) return;
+      const n = renaming.n, k = view.k, w = Math.max(120, n.w * k + 30), h = Math.max(22, n.h * k + 6);
+      const s = renaming.inp.style;
+      s.width = w + 'px'; s.height = h + 'px'; s.fontSize = Math.max(11, n.fs * k) + 'px';
+      s.left = (n.x * k + view.x - w / 2) + 'px'; s.top = (n.y * k + view.y - h / 2) + 'px';
+    }
+    function endRename(commit) {
+      if (!renaming) return;
+      const r = renaming; renaming = null;
+      const t = r.inp.value.trim();
+      r.inp.remove();
+      if (commit && t && t !== r.n.text && g.nodes.includes(r.n)) applyRename(r.n, t);
     }
     function rename() {
       if (!selected) { status('Select a node first', true); return; }
-      const t = prompt('Node text:', selected.text);
-      if (t === null || t === '') return;
+      endRename(false);
+      const inp = document.createElement('input');
+      inp.className = 'mm-rename'; inp.value = selected.text; inp.spellcheck = false;
+      cvBox.appendChild(inp);
+      renaming = { n: selected, inp: inp };
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); endRename(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endRename(false); }
+        e.stopPropagation();
+      });
+      inp.addEventListener('blur', () => endRename(true));
+      inp.addEventListener('pointerdown', (e) => e.stopPropagation());
+      placeRename(); inp.focus(); inp.select();
+    }
+    function applyRename(n, t) {
       snap();
-      const old = selected.text;
-      g.nodes.forEach((n) => { n.links = n.links.map((r) => (r === old && !selected.id ? t : r)); });
-      selected.text = t;
+      const old = n.text;
+      g.nodes.forEach((x) => { x.links = x.links.map((r) => (r === old && !n.id ? t : r)); });
+      n.text = t;
       sync(); reflow();
     }
+    function unlink(a, b) { // delete the dotted line between a and b
+      snap();
+      [[a, b], [b, a]].forEach(([x, y]) => { x.links = x.links.filter((r) => !names(y).includes(r)); });
+      selLink = null;
+      sync(); reflow(); status('');
+    }
     function del() { // the "Delete node" button
+      if (!selected && validLink()) { unlink(selLink[0], selLink[1]); return; }
       if (!selected) { status('Select a node first', true); return; }
       delNode(selected);
     }
@@ -637,6 +706,7 @@
 
     function close() {
       closed = true; if (raf) cancelAnimationFrame(raf);
+      renaming = null; window.removeEventListener('orgo-theme', onTheme);
       window.removeEventListener('keydown', onKey, true);
       if (app) app.destroy(true, { children: true });
       ov.remove();
@@ -647,10 +717,11 @@
       try { await o.onSave(ta.value.replace(/\s+$/, '')); close(); } catch (err) { status(err.message, true); }
     }
     function onKey(e) {
+      if (e.target && e.target.classList && e.target.classList.contains('mm-rename')) return; // the in-place rename box handles its own keys
       if (e.key === 'Escape' && document.activeElement !== ta) { e.stopPropagation(); close(); }
       else if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); save(); }
       else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && document.activeElement !== ta) { e.preventDefault(); e.stopPropagation(); undo(); }
-      else if (e.key === 'Delete' && document.activeElement === document.body) del();
+      else if ((e.key === 'Delete') && document.activeElement === document.body) del();
     }
     window.addEventListener('keydown', onKey, true);
     ov.addEventListener('click', (e) => {
