@@ -215,6 +215,18 @@
     });
   }
 
+  // The generated mind-map images bake in their colours, so redraw them when the theme flips.
+  window.addEventListener('orgo-theme', () => {
+    document.querySelectorAll('.mmap-block').forEach((el) => {
+      const img = el.querySelector('img');
+      if (!img || !window.OrgoMMap) return;
+      try {
+        const r = window.OrgoMMap.renderImage(el.dataset.src || '', { maxWidth: Math.max(300, Math.min(760, (el.parentElement ? el.parentElement.clientWidth : 800) - 40)) });
+        img.src = r.url; img.width = r.width; img.height = r.height;
+      } catch (e) { /* leave the old image */ }
+    });
+  });
+
   function openMapEditor(notePath, n, src) {
     if (!window.OrgoMMap) { msg('The mind-map code did not load'); return; }
     window.OrgoMMap.openEditor({ src, onSave: (newSrc) => replaceMapBlock(notePath, n, newSrc) });
@@ -595,6 +607,7 @@
   }
 
   // ---- blob physics: cheap, heavily damped, cooling; settles within a few hundred ticks ----
+  const WALL_START = 0.55, WALL_PUSH = 0.12; // blob wall: where the extra inward pull starts (fraction of rim) and its strength
   const REPEL_REACH = 60, REPEL_SOFT = 0.35; // soft repulsion range beyond contact, and its strength
   let simRaf = 0;
   function stopSim() { if (simRaf) cancelAnimationFrame(simRaf); simRaf = 0; }
@@ -612,7 +625,16 @@
       let cx = 0, cy = 0;
       for (const m of a.members) { cx += m.x; cy += m.y; }
       a.cx = cx / a.members.length; a.cy = cy / a.members.length;
-      for (const m of a.members) { m.vx += (a.cx - m.x) * 0.02 * alpha; m.vy += (a.cy - m.y) * 0.02 * alpha; }
+      // the blob's wall: pull is linear near the centre, then ramps up quadratically toward the rim, so
+      // notes are pressed inward rather than hugging the edge (rim = the radius the notes' area needs)
+      let need = 0; for (const m of a.members) need += (m.r + 12) * (m.r + 12);
+      const rim = Math.sqrt(need * 2.2) + 24, cool = alpha < 0.3 ? 0.3 + alpha : 1;
+      for (const m of a.members) {
+        const ox = a.cx - m.x, oy = a.cy - m.y, t = Math.hypot(ox, oy) / rim;
+        const u = t > WALL_START ? (t - WALL_START) / (1 - WALL_START) : 0;
+        const g = 0.02 + WALL_PUSH * u * u;
+        m.vx += ox * g * cool; m.vy += oy * g * cool;
+      }
     }
     // repulsion: the further apart two nodes are in the folder tree, the more room they keep
     for (let i = 0; i < nodes.length; i++) {
@@ -951,9 +973,11 @@
     return (Math.round(f(0) * 255) << 16) | (Math.round(f(8) * 255) << 8) | Math.round(f(4) * 255);
   }
 
+  const darkOn = () => document.body.classList.contains('dark');
+
   function renderMapGL(reset) {
     const host = $('map'), md = mapData;
-    const app = new PIXI.Application({ resizeTo: host, antialias: true, backgroundColor: 0xf5f7fb, resolution: window.devicePixelRatio || 1, autoDensity: true });
+    const app = new PIXI.Application({ resizeTo: host, antialias: true, backgroundColor: darkOn() ? 0x14161b : 0xf5f7fb, resolution: window.devicePixelRatio || 1, autoDensity: true });
     host.appendChild(app.view);
     const cv = app.view;
     cv.style.cursor = 'grab';
@@ -982,7 +1006,7 @@
     }
     if (showLabels && md.nodes.length <= 800) {
       for (const x of md.nodes) {
-        const t = new PIXI.Text(x.name.replace(/\.\w+$/, ''), { fontFamily: 'system-ui, sans-serif', fontSize: 10, fill: 0x2d3748 });
+        const t = new PIXI.Text(x.name.replace(/\.\w+$/, ''), { fontFamily: 'system-ui, sans-serif', fontSize: 10, fill: darkOn() ? 0xd5d9e0 : 0x2d3748 });
         t.anchor.set(0.5, 0); t.resolution = 2; lbl.addChild(t); nodeTxt.set(x, t);
       }
     }
@@ -1028,7 +1052,7 @@
         }
       }
       if (showLinks) {
-        gLink.lineStyle(1.4, 0x64748b, 0.55);
+        gLink.lineStyle(1.4, darkOn() ? 0x94a3b8 : 0x64748b, 0.55);
         for (const e of uedges) if (!lit(e)) dashed(gLink, e.a.x, e.a.y, e.b.x, e.b.y, 3, 5);
         gLink.lineStyle(2.4, 0xdd6b20, 0.95);
         for (const e of uedges) if (lit(e)) dashed(gLink, e.a.x, e.a.y, e.b.x, e.b.y, 4, 4);
@@ -1037,16 +1061,16 @@
         const c = nodeCol.get(x), isSel = x.path === selected, isHov = hover === x;
         if (isSel || isHov) { gNode.lineStyle(0); gNode.beginFill(0xdd6b20, isSel ? 0.28 : 0.16); gNode.drawCircle(x.x, x.y, x.r + 8); gNode.endFill(); }
         gNode.lineStyle(0);
-        gNode.beginFill(0x1a202c, 0.14); gNode.drawCircle(x.x + 0.8, x.y + 1.8, x.r + 1.5); gNode.endFill(); // shadow
-        gNode.beginFill(0xffffff, 1); gNode.drawCircle(x.x, x.y, x.r + 1.8); gNode.endFill();               // ring
+        gNode.beginFill(0x000000, darkOn() ? 0.4 : 0.14); gNode.drawCircle(x.x + 0.8, x.y + 1.8, x.r + 1.5); gNode.endFill(); // shadow
+        gNode.beginFill(darkOn() ? 0x1b1e25 : 0xffffff, 1); gNode.drawCircle(x.x, x.y, x.r + 1.8); gNode.endFill();               // ring
         gNode.beginFill(c, 1); gNode.drawCircle(x.x, x.y, x.r); gNode.endFill();
         gNode.beginFill(0xffffff, 0.35); gNode.drawCircle(x.x - x.r * 0.3, x.y - x.r * 0.35, x.r * 0.38); gNode.endFill(); // sheen
         if (isSel) { gNode.lineStyle(2.4, 0xdd6b20, 1); gNode.drawCircle(x.x, x.y, x.r + 3.4); }
-        else if (x.path === current) { gNode.lineStyle(2.2, 0x1a202c, 1); gNode.drawCircle(x.x, x.y, x.r + 3.4); }
+        else if (x.path === current) { gNode.lineStyle(2.2, darkOn() ? 0xe2e4e9 : 0x1a202c, 1); gNode.drawCircle(x.x, x.y, x.r + 3.4); }
         const t = nodeTxt.get(x);
         if (t) {
           t.position.set(x.x, x.y + x.r + 4);
-          t.style.fontWeight = isSel ? '700' : '400'; t.style.fill = isSel ? 0xc05621 : 0x2d3748;
+          t.style.fontWeight = isSel ? '700' : '400'; t.style.fill = isSel ? (darkOn() ? 0xf6ad55 : 0xc05621) : (darkOn() ? 0xd5d9e0 : 0x2d3748);
           t.visible = glCam.k > 0.45 || isSel || isHov;
         }
       }
@@ -1125,7 +1149,14 @@
       if (dirty) { dirty = false; draw(); }
     });
     glRedraw = () => { dirty = true; };
+    const onTheme = () => {
+      try { app.renderer.background.color = darkOn() ? 0x14161b : 0xf5f7fb; } catch (e) { /* older Pixi */ }
+      for (const t of nodeTxt.values()) t.style.fill = darkOn() ? 0xd5d9e0 : 0x2d3748;
+      dirty = true;
+    };
+    window.addEventListener('orgo-theme', onTheme);
     glTeardown = () => {
+      window.removeEventListener('orgo-theme', onTheme);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       glRedraw = null;

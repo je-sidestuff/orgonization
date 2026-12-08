@@ -266,7 +266,8 @@
   }
 
   const PALETTE = ['#2b6cb0', '#2f855a', '#c05621', '#6b46c1', '#b83280', '#0987a0', '#975a16', '#c53030'];
-  function color(n) { return n.depth === 0 ? '#2d3748' : PALETTE[n.branch % PALETTE.length]; }
+  const darkNow = () => document.body.classList.contains('dark');
+  function color(n) { return n.depth === 0 ? (darkNow() ? '#5a6678' : '#2d3748') : PALETTE[n.branch % PALETTE.length]; }
 
   function bounds(g, pad) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -301,7 +302,7 @@
     const ctx = cv.getContext('2d');
     ctx.scale(dpr * sc, dpr * sc);
     ctx.translate(-b.x0, -b.y0);
-    ctx.fillStyle = '#fff'; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    ctx.fillStyle = darkNow() ? '#1b1e25' : '#fff'; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
     ctx.lineCap = 'round';
     g.edges.forEach(([a, c]) => {
       ctx.strokeStyle = color(c); ctx.globalAlpha = 0.55; ctx.lineWidth = 2.5; ctx.setLineDash([]);
@@ -316,7 +317,7 @@
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(clip(n.text, n.w - 14), n.x, n.y + 1);
     });
-    if (m.title) { ctx.fillStyle = '#718096'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(m.title, b.x0 + 6, b.y0 + 4); }
+    if (m.title) { ctx.fillStyle = darkNow() ? '#9aa0ab' : '#718096'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(m.title, b.x0 + 6, b.y0 + 4); }
     return { url: cv.toDataURL('image/png'), width: W, height: H };
   }
 
@@ -395,7 +396,7 @@
         const live = new Set();
         g.nodes.forEach((n) => {
           live.add(n);
-          if (selected === n) { gfx.lineStyle(3, 0x000000, 0.9); } else gfx.lineStyle(0);
+          if (selected === n) { gfx.lineStyle(3, isDark() ? 0xffffff : 0x000000, 0.9); } else gfx.lineStyle(0);
           gfx.beginFill(hex(color(n))); gfx.drawRoundedRect(n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, n.h / 2); gfx.endFill();
           let t = labels.get(n);
           if (!t) { t = new PIXI.Text('', { fontFamily: 'system-ui, sans-serif', fill: 0xffffff }); t.anchor.set(0.5); world.addChild(t); labels.set(n, t); }
@@ -423,7 +424,7 @@
         if (validLink()) { ctx.globalAlpha = 0.3; ctx.lineWidth = 7 / view.k + 2; ctx.beginPath(); ctx.moveTo(selLink[0].x, selLink[0].y); ctx.lineTo(selLink[1].x, selLink[1].y); ctx.stroke(); ctx.globalAlpha = 1; }
         g.nodes.forEach((n) => {
           ctx.fillStyle = color(n); rrect(ctx, n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, n.h / 2); ctx.fill();
-          if (selected === n) { ctx.strokeStyle = '#000'; ctx.lineWidth = 3; ctx.stroke(); }
+          if (selected === n) { ctx.strokeStyle = isDark() ? '#fff' : '#000'; ctx.lineWidth = 3; ctx.stroke(); }
           ctx.fillStyle = '#fff'; ctx.font = n.fs + 'px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(clip(n.text, n.w - 14), n.x, n.y + 1);
         });
@@ -454,8 +455,8 @@
       else { c.line(h.x - 5 * u, h.y + 3 * u, h.x, h.y - 3 * u, line, 2 * u); c.line(h.x, h.y - 3 * u, h.x + 5 * u, h.y + 3 * u, line, 2 * u); }
     }
     function drawHandles(c) {
-      handles(selected).forEach((h) => glyph(c, h, h.kind === 'del' ? '#b03030' : '#2d3748'));
-      const lh = linkHandle(); if (lh) glyph(c, lh, '#b03030');
+      handles(selected).forEach((h) => glyph(c, h, h.kind === 'del' ? (isDark() ? '#f06a6a' : '#b03030') : (isDark() ? '#e2e4e9' : '#2d3748')));
+      const lh = linkHandle(); if (lh) glyph(c, lh, isDark() ? '#f06a6a' : '#b03030');
     }
     // ---- selectable dotted lines: click one to select it; its "-" handle (or Delete) removes it
     function validLink() {
@@ -479,13 +480,13 @@
     const isDark = () => document.body.classList.contains('dark');
     const hexN = (s) => parseInt(s.slice(1), 16);
     const pixiPen = {
-      circle: (x, y, r) => { gfx.lineStyle(1.5 / view.k, 0x2d3748, 1); gfx.beginFill(0xffffff); gfx.drawCircle(x, y, r); gfx.endFill(); },
+      circle: (x, y, r) => { gfx.lineStyle(1.5 / view.k, isDark() ? 0xe2e4e9 : 0x2d3748, 1); gfx.beginFill(isDark() ? 0x262a33 : 0xffffff); gfx.drawCircle(x, y, r); gfx.endFill(); },
       line: (x0, y0, x1, y1, col, w) => { gfx.lineStyle(w, hexN(col), 1); gfx.moveTo(x0, y0); gfx.lineTo(x1, y1); },
       dot: (x, y, r, col) => { gfx.lineStyle(0); gfx.beginFill(hexN(col)); gfx.drawCircle(x, y, r); gfx.endFill(); },
     };
     function canvasPen(ctx) {
       return {
-        circle: (x, y, r) => { ctx.setLineDash([]); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#2d3748'; ctx.lineWidth = 1.5 / view.k; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke(); },
+        circle: (x, y, r) => { ctx.setLineDash([]); ctx.fillStyle = isDark() ? '#262a33' : '#fff'; ctx.strokeStyle = isDark() ? '#e2e4e9' : '#2d3748'; ctx.lineWidth = 1.5 / view.k; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke(); },
         line: (x0, y0, x1, y1, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); },
         dot: (x, y, r, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); },
       };
