@@ -26,10 +26,14 @@
   #msg { color:#b03030; font-size:13px; }
   #view { flex:1; overflow:auto; padding:18px 28px; max-width:900px; }
   #editor { flex:1; width:100%; border:0; padding:14px 20px; font:13px/1.5 ui-monospace,monospace; resize:none; outline:none; }
-  #activity { padding:18px 28px; overflow:auto; }
+  #newbar { margin-top:6px; display:flex; gap:4px; }
+  #newbar input { flex:1; min-width:0; padding:4px 6px; border:1px solid var(--line); border-radius:4px; }
+  #overtime { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; }
+  #activity { padding:18px 28px; flex-shrink:0; }
+  #tl-canvas { height:460px; flex-shrink:0; position:relative; overflow:hidden; background:#fff; }
   #timecfg { padding:8px 10px; border-bottom:1px solid var(--line); font-size:12px; display:flex; flex-direction:column; gap:3px; }
   #timecfg .cfgtitle { font-weight:600; font-size:13px; }
-  #timeline { flex:1; min-height:0; background:#fff; overflow:hidden; position:relative; }
+  #timeline { flex-shrink:0; background:#fff; border-top:1px solid var(--line); }
   #timeline canvas { display:block; }
   #tl-tip { position:absolute; pointer-events:none; background:#222; color:#fff; font-size:12px; padding:4px 8px; border-radius:4px; z-index:12; white-space:nowrap; }
   #mapcfg { padding:8px 10px; border-bottom:1px solid var(--line); font-size:12px; display:flex; flex-direction:column; gap:3px; }
@@ -81,11 +85,12 @@
     <h1>orgonization</h1>
     <div id="root"></div>
     <input id="filter" placeholder="filter files…">
-    <div style="margin-top:6px"><button id="btn-new">New note</button></div>
+    <div id="newbar"><input id="new-name" list="name-hints" placeholder="new note, e.g. ideas/foo.md" autocomplete="off"><button id="btn-new">New note</button></div>
+    <datalist id="name-hints"></datalist>
   </header>
   <div id="timecfg">
     <div class="cfgtitle">Over time</div>
-    <div><button id="btn-activity">Activity over time</button> <button id="btn-timeline">Timeline</button></div>
+    <div><button id="btn-activity">Activity &amp; timeline</button></div>
   </div>
   <div id="mapcfg">
     <div class="cfgtitle">Node map</div>
@@ -109,8 +114,10 @@
   </div>
   <div id="view"></div>
   <textarea id="editor" class="hidden" spellcheck="false"></textarea>
-  <div id="activity" class="hidden"></div>
-  <div id="timeline" class="hidden"></div>
+  <div id="overtime" class="hidden">
+    <div id="activity"></div>
+    <div id="timeline"></div>
+  </div>
   <div id="map" class="hidden"></div>
   <div id="preview" class="hidden">
     <div class="pvhead"><span class="pvtitle" id="pv-title"></span>

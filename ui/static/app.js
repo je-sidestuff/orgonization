@@ -83,6 +83,7 @@
 
   async function loadFiles() {
     files = await api('api/files');
+    renderNameHints();
     renderTree();
     if (mapOn) drawMap();
   }
@@ -172,7 +173,6 @@
 
   function setMode(m) {
     mode = m;
-    $('activity').classList.add('hidden');
     hideTimeline();
     hideMap();
     const has = current !== null;
@@ -201,13 +201,30 @@
     } catch (e) { msg(e.message); }
   }
 
+  // Autocomplete for the new-note bar: every folder (as "dir/") plus every existing note path,
+  // so typing narrows to a folder prefix and a name that already exists is visible.
+  function renderNameHints() {
+    const dirs = new Set();
+    for (const f of files) {
+      const parts = f.path.split('/');
+      for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/') + '/');
+    }
+    const opts = [...[...dirs].sort(), ...files.map((f) => f.path).sort()];
+    $('name-hints').innerHTML = opts.map((o) => '<option value="' + esc(o) + '">').join('');
+  }
+
   async function newNote() {
     if (!confirmLeave()) return;
-    const p = prompt('Path of the new note, relative to the notes directory (e.g. ideas/foo.md):');
+    let p = $('new-name').value.trim();
+    if (!p) p = prompt('Path of the new note, relative to the notes directory (e.g. ideas/foo.md):');
     if (!p) return;
-    const path = p.replace(/^\/+/, '');
+    let path = p.replace(/^\/+/, '');
+    if (!path || path.endsWith('/')) { msg('Add a file name after the folder'); return; }
+    if (!/\.\w+$/.test(path.split('/').pop())) path += '.md';
     if (!/\.(md|markdown|txt)$/i.test(path)) { msg('Use a .md, .markdown or .txt name'); return; }
+    if (files.some((f) => f.path === path)) { $('new-name').value = ''; mode = 'edit'; await openNote(path); return; }
     try {
+      $('new-name').value = '';
       await api('api/file?path=' + encodeURIComponent(path), { method: 'PUT', body: '# ' + path.split('/').pop().replace(/\.\w+$/, '') + '\n\n' });
       await loadFiles();
       mode = 'edit';
@@ -216,16 +233,24 @@
   }
 
   // ---- activity over time ----
-  async function showActivity() {
+  // One page, two areas: the activity charts on top, the timeline below.
+  async function showOverTime() {
     if (!confirmLeave()) return;
-    let data;
-    try { data = await api('api/activity'); } catch (e) { msg(e.message); return; }
+    msg('');
     hideMap(); hideTimeline();
     $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
     $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
-    $('path').textContent = 'Activity over time';
-    const el = $('activity');
-    el.classList.remove('hidden');
+    $('path').textContent = 'Over time';
+    $('overtime').classList.remove('hidden'); $('btn-activity').classList.add('on');
+    tlOn = true;
+    await renderActivity($('activity'));
+    if (tlOn) await renderTimeline($('timeline'));
+  }
+
+  async function renderActivity(el) {
+    let data;
+    try { data = await api('api/activity'); } catch (e) { el.innerHTML = '<p style="color:#b03030">' + esc(e.message) + '</p>'; return; }
+    if (!tlOn) return;
     el.innerHTML = '<h2>Activity over time</h2>' +
       chart('Notes modified per day', data, (d) => d.filesModified, 'files') +
       chart('Raw input captured per day', data.filter((d) => d.inputBytes > 0), (d) => d.inputBytes, 'bytes');
@@ -255,20 +280,13 @@
   function hideTimeline() {
     tlOn = false;
     if (tlApp) { try { tlApp.destroy(true, { children: true }); } catch (e) {} tlApp = null; }
-    $('timeline').classList.add('hidden'); $('timeline').innerHTML = '';
-    $('btn-timeline').classList.remove('on');
+    $('overtime').classList.add('hidden'); $('timeline').innerHTML = ''; $('activity').innerHTML = '';
+    $('btn-activity').classList.remove('on');
   }
-  async function showTimeline() {
-    if (!confirmLeave()) return;
-    msg('');
-    hideMap(); hideTimeline();
-    $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
-    $('activity').classList.add('hidden');
-    $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
-    $('path').textContent = 'Timeline';
-    const box = $('timeline');
-    box.classList.remove('hidden'); $('btn-timeline').classList.add('on');
-    tlOn = true;
+  async function renderTimeline(box) {
+    box.innerHTML = '<h2 style="margin:0;padding:8px 28px 0">Timeline</h2><div id="tl-canvas"></div>';
+    const tbox = box.lastChild;
+    box = tbox;
     if (!window.PIXI) { box.innerHTML = '<p style="padding:18px;color:var(--mut)">The timeline needs PixiJS, which did not load. Put pixi.min.js (v7) in ui/static/vendor/ or allow the CDN.</p>'; return; }
     try { await loadFiles(); } catch (e) {}
     if (!tlOn) return;
@@ -407,7 +425,7 @@
     if (!confirmLeave()) return;
     msg('');
     $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
-    $('activity').classList.add('hidden'); hideTimeline();
+    hideTimeline();
     $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
     $('path').textContent = 'Node map';
     $('map').classList.remove('hidden'); $('btn-map').classList.add('on');
@@ -1167,8 +1185,8 @@
   $('btn-edit').onclick = () => { if (current !== null) setMode('edit'); };
   $('btn-save').onclick = save;
   $('btn-new').onclick = newNote;
-  $('btn-activity').onclick = showActivity;
-  $('btn-timeline').onclick = () => { tlOn ? (hideTimeline(), current !== null ? setMode(mode) : null) : showTimeline(); };
+  $('btn-activity').onclick = () => { tlOn ? (hideTimeline(), current !== null ? setMode(mode) : null) : showOverTime(); };
+  $('new-name').onkeydown = (e) => { if (e.key === 'Enter') newNote(); };
   $('filter').oninput = renderTree;
   $('editor').addEventListener('input', () => { dirty = true; });
   document.addEventListener('keydown', (e) => {
