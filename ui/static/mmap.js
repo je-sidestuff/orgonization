@@ -334,14 +334,19 @@
     ov.innerHTML =
       '<div class="mm-dlg">' +
       '<div class="mm-head"><b>Mind map</b><span class="mm-st"></span><span class="mm-sp"></span>' +
-      '<button data-a="add">Add child</button><button data-a="ren">Rename</button><button data-a="del">Delete node</button>' +
+      '<button data-a="undo" disabled>Undo</button><button data-a="add">Add child</button><button data-a="ren">Rename</button><button data-a="del">Delete node</button>' +
       '<button data-a="save" class="on">Save</button><button data-a="cancel">Cancel</button></div>' +
       '<div class="mm-body"><div class="mm-cv"></div><textarea class="mm-yaml" spellcheck="false"></textarea></div>' +
-      '<div class="mm-hint">Click a node to select it · double-click to rename · drag to move · Shift-drag onto another node to add or remove a dotted line · drag the background to pan, wheel to zoom</div>' +
+      '<div class="mm-hint">Click a node to select it, then use its handles: + adds a child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent · double-click to rename · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
       '</div>';
     document.body.appendChild(ov);
     const cvBox = ov.querySelector('.mm-cv'), ta = ov.querySelector('.mm-yaml'), st = ov.querySelector('.mm-st');
     let model, g, selected = null, alpha = 1, raf = 0, dirtyText = false, closed = false;
+    const HISTORY = 16;
+    let cur = '', hist = [];
+    const undoBtn = ov.querySelector('[data-a="undo"]');
+    function undoUI() { undoBtn.disabled = !hist.length; undoBtn.textContent = hist.length ? 'Undo (' + hist.length + ')' : 'Undo'; }
+    function snap() { hist.push(cur); if (hist.length > HISTORY) hist.shift(); undoUI(); } // call before a change
     const view = { x: 0, y: 0, k: 1 };
 
     function status(t, bad) { st.textContent = t || ''; st.style.color = bad ? '#b03030' : '#777'; }
@@ -352,12 +357,13 @@
       if (!keep) settle(g, 260);
       selected = null; alpha = 0.6;
     }
-    function sync() { ta.value = serialize(model); dirtyText = true; }
+    function sync() { ta.value = serialize(model); cur = ta.value; dirtyText = true; }
     // After an edit the model's nodes are the same objects, so they keep their positions.
     function reflow() { g = initLayout(model, null, true); alpha = 0.7; kick(); }
 
     try { load(o.src); } catch (e) { model = { title: '', root: { text: 'Mind map', id: '', links: [], children: [] } }; g = initLayout(model); status(e.message, true); }
     ta.value = o.src.replace(/\s+$/, '') + '\n';
+    cur = ta.value;
 
     // ---- renderer: PixiJS when available, else a 2D canvas fallback
     const hasPixi = typeof PIXI !== 'undefined';
@@ -383,7 +389,7 @@
         g.edges.forEach(([a, c]) => { gfx.lineStyle(2.5, hex(color(c)), 0.55); gfx.moveTo(a.x, a.y); gfx.lineTo(c.x, c.y); });
         gfx.lineStyle(0);
         g.dotted.forEach(([a, c]) => dashed(gfx, a, c, 0xc05621, 1.6, 2, 5));
-        if (drag) dashed(gfx, drag.from, drag.to, 0xc05621, 2.2, 5, 4);
+        if (drag) dashed(gfx, drag.from, drag.to, drag.up ? 0x2b6cb0 : 0xc05621, drag.up ? 3 : 2.2, drag.up ? 12 : 5, drag.up ? 0 : 4);
         const live = new Set();
         g.nodes.forEach((n) => {
           live.add(n);
@@ -397,6 +403,7 @@
           t.position.set(n.x, n.y + 1);
         });
         for (const [n, t] of labels) if (!live.has(n)) { world.removeChild(t); t.destroy(); labels.delete(n); }
+        drawHandles(pixiPen);
       };
     } else {
       cv2 = document.createElement('canvas'); cvBox.appendChild(cv2);
@@ -417,6 +424,44 @@
           ctx.fillStyle = '#fff'; ctx.font = n.fs + 'px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(clip(n.text, n.w - 14), n.x, n.y + 1);
         });
+        drawHandles(canvasPen(ctx));
+      };
+    }
+    // ---- node handles: + (add child), - (delete leaf), dot (dotted line), ^ (re-parent)
+    const HR = 10, HGAP = 26; // screen pixels
+    function handles(n) {
+      if (!n) return [];
+      const kinds = ['add'];
+      if (n.parent && !n.children.length) kinds.push('del');
+      kinds.push('link');
+      if (n.parent) kinds.push('up');
+      const k = view.k, y = n.y + n.h / 2 + 18 / k;
+      return kinds.map((kind, i) => ({ kind: kind, x: n.x + (i - (kinds.length - 1) / 2) * HGAP / k, y: y, r: HR / k }));
+    }
+    function hitHandle(wx, wy) {
+      for (const h of handles(selected)) if (Math.hypot(wx - h.x, wy - h.y) <= h.r + 2 / view.k) return h;
+      return null;
+    }
+    function glyph(c, h, line) {
+      const r = h.r, u = r / 10;
+      c.circle(h.x, h.y, r);
+      if (h.kind === 'add') { c.line(h.x - 5 * u, h.y, h.x + 5 * u, h.y, line, 2 * u); c.line(h.x, h.y - 5 * u, h.x, h.y + 5 * u, line, 2 * u); }
+      else if (h.kind === 'del') c.line(h.x - 5 * u, h.y, h.x + 5 * u, h.y, line, 2 * u);
+      else if (h.kind === 'link') c.dot(h.x, h.y, 2.8 * u, line);
+      else { c.line(h.x - 5 * u, h.y + 3 * u, h.x, h.y - 3 * u, line, 2 * u); c.line(h.x, h.y - 3 * u, h.x + 5 * u, h.y + 3 * u, line, 2 * u); }
+    }
+    function drawHandles(c) { handles(selected).forEach((h) => glyph(c, h, h.kind === 'del' ? '#b03030' : '#2d3748')); }
+    const hexN = (s) => parseInt(s.slice(1), 16);
+    const pixiPen = {
+      circle: (x, y, r) => { gfx.lineStyle(1.5 / view.k, 0x2d3748, 1); gfx.beginFill(0xffffff); gfx.drawCircle(x, y, r); gfx.endFill(); },
+      line: (x0, y0, x1, y1, col, w) => { gfx.lineStyle(w, hexN(col), 1); gfx.moveTo(x0, y0); gfx.lineTo(x1, y1); },
+      dot: (x, y, r, col) => { gfx.lineStyle(0); gfx.beginFill(hexN(col)); gfx.drawCircle(x, y, r); gfx.endFill(); },
+    };
+    function canvasPen(ctx) {
+      return {
+        circle: (x, y, r) => { ctx.setLineDash([]); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#2d3748'; ctx.lineWidth = 1.5 / view.k; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke(); },
+        line: (x0, y0, x1, y1, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); },
+        dot: (x, y, r, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); },
       };
     }
     function dashed(gr, a, b, col, wd, on, off) {
@@ -435,7 +480,7 @@
       raf = 0;
       if (closed) return;
       if (alpha > 0.04 || dragState) { step(g, Math.max(alpha, dragState ? 0.3 : 0)); alpha *= 0.985; }
-      draw(dragState && dragState.link ? { from: dragState.node, to: dragState.at } : null);
+      draw(dragState && (dragState.link || dragState.up) ? { from: dragState.node, to: dragState.at, up: dragState.up } : null);
       if (alpha > 0.04 || dragState) raf = requestAnimationFrame(frame);
     }
     function kick() { if (!raf && !closed) raf = requestAnimationFrame(frame); }
@@ -451,9 +496,13 @@
     const el = hasPixi ? app.view : cv2;
     function pt(e) { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
     el.addEventListener('pointerdown', (e) => {
-      const p = pt(e), w = toWorld(p.x, p.y), n = pick(w.x, w.y);
+      const p = pt(e), w = toWorld(p.x, p.y), hh = hitHandle(w.x, w.y), n = hh ? null : pick(w.x, w.y);
       el.setPointerCapture(e.pointerId);
-      if (n) {
+      if (hh) {
+        if (hh.kind === 'add') add();
+        else if (hh.kind === 'del') delNode(selected);
+        else dragState = { node: selected, link: hh.kind === 'link', up: hh.kind === 'up', at: { x: w.x, y: w.y }, moved: false };
+      } else if (n) {
         selected = n;
         dragState = { node: n, link: e.shiftKey, at: { x: w.x, y: w.y }, moved: false, ox: n.x - w.x, oy: n.y - w.y };
         if (!e.shiftKey) n.pin = true;
@@ -466,7 +515,7 @@
       if (dragState.pan) { view.x = dragState.vx + p.x - dragState.sx; view.y = dragState.vy + p.y - dragState.sy; draw(null); return; }
       const w = toWorld(p.x, p.y);
       dragState.moved = true;
-      if (dragState.link) dragState.at = { x: w.x, y: w.y };
+      if (dragState.link || dragState.up) dragState.at = { x: w.x, y: w.y };
       else { dragState.node.x = w.x + dragState.ox; dragState.node.y = w.y + dragState.oy; }
       kick();
     });
@@ -475,9 +524,9 @@
       if (!d) { return; }
       if (d.node) {
         d.node.pin = false;
-        if (d.link && d.moved) {
+        if ((d.link || d.up) && d.moved) {
           const w = toWorld(pt(e).x, pt(e).y), t = pick(w.x, w.y);
-          if (t && t !== d.node) toggleLink(d.node, t);
+          if (t && t !== d.node) { if (d.up) reparent(d.node, t); else toggleLink(d.node, t); }
         }
       }
       alpha = Math.max(alpha, 0.3); kick();
@@ -506,6 +555,7 @@
     function toggleLink(a, b) {
       if (a.parent === b || b.parent === a) { status('Dotted lines join nodes that are not parent and child', true); return; }
       const has = (x, y) => x.links.some((r) => names(y).includes(r));
+      snap();
       if (has(a, b) || has(b, a)) {
         [[a, b], [b, a]].forEach(([x, y]) => { x.links = x.links.filter((r) => !names(y).includes(r)); });
       } else a.links.push(ref(b));
@@ -515,6 +565,7 @@
       const p = selected || model.root;
       const t = prompt('Text of the new node under "' + p.text + '":');
       if (!t) return;
+      snap();
       const n = { text: t, id: '', links: [], children: [] };
       p.children.push(n);
       n.x = p.x + 60; n.y = p.y + 40;
@@ -525,20 +576,50 @@
       if (!selected) { status('Select a node first', true); return; }
       const t = prompt('Node text:', selected.text);
       if (t === null || t === '') return;
+      snap();
       const old = selected.text;
       g.nodes.forEach((n) => { n.links = n.links.map((r) => (r === old && !selected.id ? t : r)); });
       selected.text = t;
       sync(); reflow();
     }
-    function del() {
+    function del() { // the "Delete node" button
       if (!selected) { status('Select a node first', true); return; }
-      if (!selected.parent) { status('The root cannot be deleted', true); return; }
-      const gone = new Set(); (function c(n) { gone.add(n); n.children.forEach(c); })(selected);
+      delNode(selected);
+    }
+    function delNode(t) {
+      if (!t.parent) { status('The root cannot be deleted', true); return; }
+      const count = (function c(n) { return 1 + n.children.reduce((s, x) => s + c(x), 0); })(t);
+      if (t.children.length && !confirm('Delete "' + t.text + '" and its ' + (count - 1) + ' descendant node' + (count > 2 ? 's' : '') + '?')) return;
+      snap();
+      const gone = new Set(); (function c(n) { gone.add(n); n.children.forEach(c); })(t);
       const goneNames = new Set(); gone.forEach((n) => names(n).forEach((x) => goneNames.add(x)));
-      selected.parent.children = selected.parent.children.filter((x) => x !== selected);
+      t.parent.children = t.parent.children.filter((x) => x !== t);
       g.nodes.forEach((n) => { n.links = n.links.filter((r) => !goneNames.has(r)); });
       selected = null;
       sync(); reflow();
+    }
+    function reparent(n, np) { // bring n (with its subtree) under np
+      if (!n.parent) { status('The root cannot be moved', true); return; }
+      for (let a = np; a; a = a.parent) if (a === n) { status('A node cannot move under its own descendant', true); return; }
+      if (np === n.parent) { status('Already under that node', true); return; }
+      snap();
+      n.parent.children = n.parent.children.filter((x) => x !== n);
+      np.children.push(n);
+      // a dotted line may not join parent and child: drop any between n and its new parent
+      const drop = (x, y) => { x.links = x.links.filter((r) => !names(y).includes(r)); };
+      drop(n, np); drop(np, n);
+      selected = n;
+      sync(); reflow(); status('');
+    }
+    function undo() {
+      if (!hist.length) { status('Nothing to undo'); return; }
+      const prev = hist.pop();
+      try {
+        const keep = new Map(); g.nodes.forEach((n) => keep.set(n.id || n.text, n));
+        model = parse(prev); g = initLayout(model, keep);
+      } catch (err) { hist.push(prev); status(err.message, true); return; }
+      ta.value = prev; cur = prev; dirtyText = true; selected = null; alpha = 0.7;
+      undoUI(); status(''); kick();
     }
 
     ta.addEventListener('input', () => {
@@ -547,7 +628,9 @@
       ta._t = setTimeout(() => {
         try {
           const keep = new Map(); g.nodes.forEach((n) => keep.set(n.id || n.text, n));
-          model = parse(ta.value); g = initLayout(model, keep); selected = null; alpha = 0.7; status(''); kick();
+          const next = parse(ta.value);
+          if (ta.value !== cur) snap();
+          model = next; cur = ta.value; g = initLayout(model, keep); selected = null; alpha = 0.7; status(''); undoUI(); kick();
         } catch (err) { status(err.message, true); }
       }, 350);
     });
@@ -566,12 +649,13 @@
     function onKey(e) {
       if (e.key === 'Escape' && document.activeElement !== ta) { e.stopPropagation(); close(); }
       else if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); save(); }
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && document.activeElement !== ta) { e.preventDefault(); e.stopPropagation(); undo(); }
       else if (e.key === 'Delete' && document.activeElement === document.body) del();
     }
     window.addEventListener('keydown', onKey, true);
     ov.addEventListener('click', (e) => {
       const a = e.target.dataset && e.target.dataset.a;
-      if (a === 'add') add(); else if (a === 'ren') rename(); else if (a === 'del') del();
+      if (a === 'undo') undo(); else if (a === 'add') add(); else if (a === 'ren') rename(); else if (a === 'del') del();
       else if (a === 'save') save(); else if (a === 'cancel') close();
     });
     window.addEventListener('resize', () => { if (!closed) draw(null); });
