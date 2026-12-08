@@ -173,6 +173,7 @@
   function setMode(m) {
     mode = m;
     $('activity').classList.add('hidden');
+    hideTimeline();
     hideMap();
     const has = current !== null;
     $('view').classList.toggle('hidden', m !== 'view' || !has);
@@ -219,7 +220,7 @@
     if (!confirmLeave()) return;
     let data;
     try { data = await api('api/activity'); } catch (e) { msg(e.message); return; }
-    hideMap();
+    hideMap(); hideTimeline();
     $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
     $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
     $('path').textContent = 'Activity over time';
@@ -246,6 +247,153 @@
     return '<h3>' + esc(title) + '</h3>' + svg + '</svg>';
   }
 
+  // ---- timeline (PixiJS) ----
+  // One lane per top-level folder; each note is a marker at the time it was last modified.
+  // A density strip across the top shows overall activity. Drag to pan, wheel to zoom time,
+  // click a marker to open the note.
+  let tlApp = null, tlOn = false;
+  function hideTimeline() {
+    tlOn = false;
+    if (tlApp) { try { tlApp.destroy(true, { children: true }); } catch (e) {} tlApp = null; }
+    $('timeline').classList.add('hidden'); $('timeline').innerHTML = '';
+    $('btn-timeline').classList.remove('on');
+  }
+  async function showTimeline() {
+    if (!confirmLeave()) return;
+    msg('');
+    hideMap(); hideTimeline();
+    $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
+    $('activity').classList.add('hidden');
+    $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
+    $('path').textContent = 'Timeline';
+    const box = $('timeline');
+    box.classList.remove('hidden'); $('btn-timeline').classList.add('on');
+    tlOn = true;
+    if (!window.PIXI) { box.innerHTML = '<p style="padding:18px;color:var(--mut)">The timeline needs PixiJS, which did not load. Put pixi.min.js (v7) in ui/static/vendor/ or allow the CDN.</p>'; return; }
+    try { await loadFiles(); } catch (e) {}
+    if (!tlOn) return;
+    const items = files.map((f) => ({ path: f.path, t: Date.parse(f.modTime), lane: f.path.includes('/') ? f.path.split('/')[0] : '(root)' }))
+      .filter((i) => !isNaN(i.t));
+    if (!items.length) { box.innerHTML = '<p style="padding:18px;color:var(--mut)">No notes yet.</p>'; return; }
+    const lanes = [...new Set(items.map((i) => i.lane))].sort();
+    const PAL = [0x2b6cb0, 0xc05621, 0x2f855a, 0x805ad5, 0xb83280, 0x0987a0, 0x975a16, 0x4a5568];
+    const color = (l) => PAL[lanes.indexOf(l) % PAL.length];
+    const app = new PIXI.Application({ resizeTo: box, antialias: true, backgroundColor: 0xffffff, resolution: window.devicePixelRatio || 1, autoDensity: true });
+    tlApp = app; box.appendChild(app.view);
+    const tip = document.createElement('div'); tip.id = 'tl-tip'; tip.className = 'hidden'; box.appendChild(tip);
+
+    const tmin = Math.min(...items.map((i) => i.t)), tmax = Math.max(...items.map((i) => i.t));
+    const span0 = Math.max(tmax - tmin, 3600e3), padT = span0 * 0.05;
+    let t0 = tmin - padT, t1 = tmax + padT;            // visible time window
+    const LEFT = 110, TOP = 70, STRIP = 40;
+    const g = new PIXI.Graphics(), labels = new PIXI.Container(), dots = new PIXI.Graphics();
+    app.stage.addChild(g, dots, labels);
+    const W = () => app.screen.width, H = () => app.screen.height;
+    const xOf = (t) => LEFT + (t - t0) / (t1 - t0) * (W() - LEFT - 16);
+    const laneH = () => Math.max(26, Math.min(70, (H() - TOP - 20) / lanes.length));
+    const yOf = (l) => TOP + lanes.indexOf(l) * laneH() + laneH() / 2;
+    let hit = [], hover = null;
+    const style = new PIXI.TextStyle({ fontSize: 11, fill: 0x666666, fontFamily: 'system-ui, sans-serif' });
+    const lstyle = new PIXI.TextStyle({ fontSize: 12, fontWeight: '600', fill: 0x333333, fontFamily: 'system-ui, sans-serif' });
+    function label(txt, x, y, st) {
+      const tx = new PIXI.Text(txt, st); tx.x = x; tx.y = y; labels.addChild(tx);
+    }
+    function tickStep() {
+      const want = (t1 - t0) / Math.max(3, (W() - LEFT) / 110);
+      const S = [60e3, 300e3, 900e3, 3600e3, 3 * 3600e3, 6 * 3600e3, 86400e3, 7 * 86400e3, 30 * 86400e3, 365 * 86400e3];
+      return S.find((s) => s >= want) || S[S.length - 1];
+    }
+    function fmt(t, step) {
+      const d = new Date(t), p = (n) => String(n).padStart(2, '0');
+      const day = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+      return step >= 86400e3 ? day : day.slice(5) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+    function draw() {
+      g.clear(); dots.clear();
+      labels.removeChildren().forEach((c) => c.destroy());
+      const w = W(), h = H(), lh = laneH();
+      lanes.forEach((l, i) => {
+        const y = TOP + i * lh;
+        g.beginFill(color(l), i % 2 ? 0.05 : 0.09).drawRect(0, y, w, lh).endFill();
+        g.beginFill(color(l), 1).drawRoundedRect(6, y + lh / 2 - 6, 4, 12, 2).endFill();
+        label(l.length > 14 ? l.slice(0, 13) + '…' : l, 16, y + lh / 2 - 8, lstyle);
+      });
+      const step = tickStep();
+      for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+        const x = xOf(t);
+        if (x < LEFT) continue;
+        g.lineStyle(1, 0x000000, 0.08).moveTo(x, STRIP + 20).lineTo(x, h);
+        label(fmt(t, step), x + 3, STRIP + 22, style);
+      }
+      g.lineStyle(0);
+      // density strip: note counts per time bucket
+      const nb = Math.max(10, Math.floor((w - LEFT) / 8)), bins = new Array(nb).fill(0);
+      for (const it of items) { const b = Math.floor((it.t - t0) / (t1 - t0) * nb); if (b >= 0 && b < nb) bins[b]++; }
+      const mx = Math.max(...bins, 1), bw = (w - LEFT - 16) / nb;
+      g.beginFill(0xf0f0f2).drawRect(LEFT, 6, w - LEFT - 16, STRIP - 6).endFill();
+      bins.forEach((n, b) => { if (n) { const bh = Math.max(2, n / mx * (STRIP - 10)); g.beginFill(0x2b6cb0, 0.35 + 0.65 * n / mx).drawRect(LEFT + b * bw + 0.5, STRIP - 2 - bh, Math.max(1, bw - 1), bh).endFill(); } });
+      label('notes modified', 16, 12, style);
+      // markers, staggered over up to 3 sub-rows within a lane to reduce overlap
+      hit = [];
+      const recent = {};
+      for (const it of items.slice().sort((a, b) => a.t - b.t)) {
+        const x = xOf(it.t);
+        if (x < LEFT - 6 || x > w) continue;
+        const near = (recent[it.lane] || []).filter((px) => x - px < 12);
+        const row = near.length % 3;
+        near.push(x); recent[it.lane] = near;
+        const y = yOf(it.lane) + (row - 1) * Math.min(12, lh / 4);
+        const hot = hover === it, sel = it.path === current;
+        if (hot || sel) dots.beginFill(color(it.lane), 0.25).drawCircle(x, y, 10).endFill();
+        dots.lineStyle(1.5, 0xffffff, 1).beginFill(color(it.lane), 1).drawCircle(x, y, hot ? 6 : 4.5).endFill().lineStyle(0);
+        hit.push({ it, x, y });
+      }
+    }
+    draw();
+    function pick(mx, my) {
+      let best = null, bd = 100;
+      for (const q of hit) { const d = (q.x - mx) ** 2 + (q.y - my) ** 2; if (d < bd) { bd = d; best = q.it; } }
+      return best;
+    }
+    const cv = app.view; cv.style.cursor = 'grab';
+    let drag = null, moved = false;
+    cv.onpointerdown = (e) => { drag = { x: e.clientX, t0, t1 }; moved = false; cv.setPointerCapture(e.pointerId); cv.style.cursor = 'grabbing'; };
+    cv.onpointerup = (e) => {
+      cv.style.cursor = 'grab';
+      const was = drag; drag = null;
+      if (was && !moved) {
+        const r = cv.getBoundingClientRect(), it = pick(e.clientX - r.left, e.clientY - r.top);
+        if (it) { hideTimeline(); openNote(it.path); }
+      }
+    };
+    cv.onpointermove = (e) => {
+      const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (drag) {
+        const dx = e.clientX - drag.x;
+        if (Math.abs(dx) > 3) moved = true;
+        const dt = dx / (W() - LEFT - 16) * (drag.t1 - drag.t0);
+        t0 = drag.t0 - dt; t1 = drag.t1 - dt; draw();
+        return;
+      }
+      const it = pick(mx, my);
+      if (it !== hover) { hover = it; draw(); }
+      if (it) {
+        tip.textContent = it.path + ' — ' + new Date(it.t).toLocaleString();
+        tip.classList.remove('hidden');
+        tip.style.left = Math.max(0, Math.min(mx + 12, W() - tip.offsetWidth - 4)) + 'px';
+        tip.style.top = (my + 14) + 'px';
+      } else tip.classList.add('hidden');
+    };
+    cv.onwheel = (e) => {
+      e.preventDefault();
+      const r = cv.getBoundingClientRect(), mx = e.clientX - r.left;
+      const f = Math.min(1, Math.max(0, (mx - LEFT) / (W() - LEFT - 16))), tc = t0 + f * (t1 - t0), k = e.deltaY > 0 ? 1.2 : 1 / 1.2;
+      const span = Math.min(Math.max((t1 - t0) * k, 60e3), span0 * 40);
+      t0 = tc - f * span; t1 = t0 + span; draw();
+    };
+    app.renderer.on('resize', draw);
+  }
+
   // ---- node map ----
   // Each file is a node. Folders are nested areas; the folder layout places nodes, and links
   // between notes (dotted lines) then pull linked nodes toward each other within their areas.
@@ -259,7 +407,7 @@
     if (!confirmLeave()) return;
     msg('');
     $('view').classList.add('hidden'); $('editor').classList.add('hidden'); $('btn-save').classList.add('hidden');
-    $('activity').classList.add('hidden');
+    $('activity').classList.add('hidden'); hideTimeline();
     $('btn-view').classList.remove('on'); $('btn-edit').classList.remove('on');
     $('path').textContent = 'Node map';
     $('map').classList.remove('hidden'); $('btn-map').classList.add('on');
@@ -1020,6 +1168,7 @@
   $('btn-save').onclick = save;
   $('btn-new').onclick = newNote;
   $('btn-activity').onclick = showActivity;
+  $('btn-timeline').onclick = () => { tlOn ? (hideTimeline(), current !== null ? setMode(mode) : null) : showTimeline(); };
   $('filter').oninput = renderTree;
   $('editor').addEventListener('input', () => { dirty = true; });
   document.addEventListener('keydown', (e) => {
