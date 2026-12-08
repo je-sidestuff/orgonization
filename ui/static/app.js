@@ -609,6 +609,7 @@
   // ---- blob physics: cheap, heavily damped, cooling; settles within a few hundred ticks ----
   const WALL_START = 0.55, WALL_PUSH = 0.12; // blob wall: where the extra inward pull starts (fraction of rim) and its strength
   const REPEL_REACH = 60, REPEL_SOFT = 0.35; // soft repulsion range beyond contact, and its strength
+  const GRAVITY = 0.004; // mild all-pairs gravity so folder areas don't drift far apart
   let simRaf = 0;
   function stopSim() { if (simRaf) cancelAnimationFrame(simRaf); simRaf = 0; }
 
@@ -661,6 +662,13 @@
         a.vx -= dx * push; a.vy -= dy * push; b.vx += dx * push; b.vy += dy * push;
       }
     }
+    // gravity: every node attracts every other, with a pull proportional to distance. Summed over all
+    // pairs that is exactly a pull toward the centroid of all nodes, so it costs O(n) instead of O(n^2)
+    let gx = 0, gy = 0;
+    for (const x of nodes) { gx += x.x; gy += x.y; }
+    gx /= Math.max(nodes.length, 1); gy /= Math.max(nodes.length, 1);
+    const gcool = alpha < 0.3 ? 0.3 + alpha : 1; // keeps a floor as the sim cools, like the repulsion
+    for (const x of nodes) { x.vx += (gx - x.x) * GRAVITY * gcool; x.vy += (gy - x.y) * GRAVITY * gcool; }
     // integrate with heavy damping and a speed cap; a weak pull to the middle keeps the map compact
     let ke = 0;
     const mx = md.W / 2, my = md.H / 2;
