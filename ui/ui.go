@@ -262,6 +262,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("/api/file", s.handleFile)
 	mux.HandleFunc("/api/link", s.handleLink)
+	mux.HandleFunc("/api/move", s.handleMove)
 
 	sub, _ := fs.Sub(staticFiles, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
@@ -402,6 +403,187 @@ func (s *Server) LinkNotes(from, to string, at time.Time) error {
 		return err
 	}
 	return appendLine(toFull, "Linked from "+mdLink(to, from)+" at "+ts)
+}
+
+// relHref builds the (escaped) relative href from a note in directory fromDir to the note at
+// target (both slash-separated, relative to the notes directory).
+func relHref(fromDir, target string) string {
+	rel, err := filepath.Rel(filepath.FromSlash(fromDir), filepath.FromSlash(target))
+	if err != nil {
+		rel = filepath.FromSlash(target)
+	}
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	esc := strings.NewReplacer("(", "%28", ")", "%29")
+	for i, sg := range segs {
+		segs[i] = esc.Replace(url.PathEscape(sg))
+	}
+	return strings.Join(segs, "/")
+}
+
+// rewriteLinks rewrites the markdown links in content, a note that lived in directory oldDir and
+// will live in newDir. A link that resolves to oldTarget is pointed at newTarget; when the note
+// itself moved (oldDir != newDir), its other relative links are re-based so they still reach the
+// same notes. Links inside fenced code blocks, external links and anchors are left alone.
+// Link text that is the old file name follows the rename. It reports whether anything changed.
+func rewriteLinks(content, oldDir, newDir, oldTarget, newTarget string) (string, bool) {
+	changed := false
+	inFence := false
+	lines := strings.Split(content, "\n")
+	for li, line := range lines {
+		if t := strings.TrimSpace(line); strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		idx := linkRegex.FindAllStringSubmatchIndex(line, -1)
+		if len(idx) == 0 {
+			continue
+		}
+		var b strings.Builder
+		last := 0
+		for _, m := range idx {
+			// m[2]:m[3] is the href group; m[0]:m[1] the whole link.
+			href := line[m[2]:m[3]]
+			rest := ""
+			if i := strings.IndexByte(href, '#'); i >= 0 {
+				href, rest = href[:i], href[i:]
+			}
+			if href == "" || strings.Contains(href, "://") || strings.HasPrefix(href, "mailto:") {
+				continue
+			}
+			plain := href
+			if u, err := url.PathUnescape(href); err == nil {
+				plain = u
+			}
+			abs := strings.HasPrefix(plain, "/")
+			var target string
+			if abs {
+				target = path.Clean(strings.TrimPrefix(plain, "/"))
+			} else {
+				target = path.Clean(path.Join(oldDir, plain))
+			}
+			nt := target
+			if target == oldTarget {
+				nt = newTarget
+			}
+			if nt == target && (abs || oldDir == newDir) {
+				continue
+			}
+			var nh string
+			if abs {
+				nh = "/" + nt
+			} else {
+				nh = relHref(newDir, nt)
+			}
+			whole := line[m[0]:m[1]]
+			hrefStart := m[2] - m[0]
+			newWhole := whole[:hrefStart] + nh + rest + whole[hrefStart+(m[3]-m[2]):]
+			if target == oldTarget {
+				// Keep generated "[old-name.md](...)" link text in step with the new name.
+				oldText := "[" + path.Base(oldTarget) + "]"
+				if strings.HasPrefix(newWhole, oldText) {
+					newWhole = "[" + path.Base(newTarget) + "]" + newWhole[len(oldText):]
+				}
+			}
+			if newWhole == whole {
+				continue
+			}
+			b.WriteString(line[last:m[0]])
+			b.WriteString(newWhole)
+			last = m[1]
+			changed = true
+		}
+		if last > 0 {
+			b.WriteString(line[last:])
+			lines[li] = b.String()
+		}
+	}
+	return strings.Join(lines, "\n"), changed
+}
+
+// MoveNote renames the note at from to to (which may be in another folder; folders are created as
+// needed). Every link in other notes that points at it is rewritten, as are the relative links
+// inside the moved note so they still reach what they did. It returns the notes whose content
+// was changed (by their new paths).
+func (s *Server) MoveNote(from, to string) ([]string, error) {
+	from, to = path.Clean(strings.TrimPrefix(from, "/")), path.Clean(strings.TrimPrefix(to, "/"))
+	fromFull, err := s.resolve(from)
+	if err != nil {
+		return nil, err
+	}
+	toFull, err := s.resolve(to)
+	if err != nil {
+		return nil, err
+	}
+	if from == to {
+		return nil, errors.New("the note is already there")
+	}
+	if info, err := os.Lstat(fromFull); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("no such note")
+	}
+	if _, err := os.Lstat(toFull); err == nil {
+		return nil, errors.New("a note already exists at the destination")
+	}
+	files, err := ListFiles(s.Root)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(toFull), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(fromFull, toFull); err != nil {
+		return nil, err
+	}
+	var updated []string
+	var failed []string
+	for _, f := range files {
+		cur, oldDir, newDir := f.Path, path.Dir(f.Path), path.Dir(f.Path)
+		if f.Path == from {
+			cur, newDir = to, path.Dir(to)
+		}
+		full, err := s.resolve(cur)
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		out, changed := rewriteLinks(string(b), oldDir, newDir, from, to)
+		if !changed {
+			continue
+		}
+		if err := writeAtomic(full, []byte(out)); err != nil {
+			failed = append(failed, cur)
+			continue
+		}
+		updated = append(updated, cur)
+	}
+	if len(failed) > 0 {
+		return updated, fmt.Errorf("moved, but could not update links in: %s", strings.Join(failed, ", "))
+	}
+	return updated, nil
+}
+
+// handleMove moves a note: POST /api/move?from=<path>&to=<path>.
+func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		httpError(w, 405, "method not allowed")
+		return
+	}
+	from, to := r.URL.Query().Get("from"), r.URL.Query().Get("to")
+	updated, err := s.MoveNote(from, to)
+	if err != nil {
+		httpError(w, 400, err.Error())
+		return
+	}
+	s.log("Moved note", slog.String("from", from), slog.String("to", to))
+	if updated == nil {
+		updated = []string{}
+	}
+	writeJSON(w, 200, map[string]any{"from": from, "to": strings.TrimPrefix(path.Clean(to), "/"), "updated": updated})
 }
 
 func (s *Server) log(msg string, args ...any) {

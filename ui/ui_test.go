@@ -174,3 +174,56 @@ func TestLinkNotes(t *testing.T) {
 		t.Fatalf("method: %d", rec.Code)
 	}
 }
+
+func TestMoveNoteRewritesLinks(t *testing.T) {
+	s, root := setup(t)
+	write := func(rel, body string) {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write("x/one.md", "see [b](../b.md#top) and [web](https://e.com/b.md) and [img](pic.png)\n```\n[code](../b.md)\n```\n")
+	write("b.md", "back to [one](x/one.md) and [abs](/x/one.md) and [a](a.md)\n")
+	write("c/d.md", "Linked to [one.md](../x/one.md) at 2026\n")
+
+	updated, err := s.MoveNote("x/one.md", "y/z/two.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated) != 3 {
+		t.Fatalf("updated: %v", updated)
+	}
+	if got := read("b.md"); got != "back to [one](y/z/two.md) and [abs](/y/z/two.md) and [a](a.md)\n" {
+		t.Fatalf("b.md: %q", got)
+	}
+	if got := read("c/d.md"); got != "Linked to [two.md](../y/z/two.md) at 2026\n" {
+		t.Fatalf("d.md: %q", got)
+	}
+	want := "see [b](../../b.md#top) and [web](https://e.com/b.md) and [img](../../x/pic.png)\n```\n[code](../b.md)\n```\n"
+	if got := read("y/z/two.md"); got != want {
+		t.Fatalf("moved: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "x", "one.md")); err == nil {
+		t.Fatal("old file still exists")
+	}
+	if _, err := s.MoveNote("b.md", "a.md"); err == nil {
+		t.Fatal("expected error for existing destination")
+	}
+	if _, err := s.MoveNote("b.md", "b.exe"); err == nil {
+		t.Fatal("expected error for bad extension")
+	}
+	if rec := do(s.Handler(), "POST", "/api/move?from=b.md&to=moved/b.md", ""); rec.Code != 200 {
+		t.Fatalf("move: %d %s", rec.Code, rec.Body)
+	}
+}

@@ -77,6 +77,21 @@
   #view a { color:var(--acc); }
   #view pre.plain { white-space:pre-wrap; }
   svg text { font-size:10px; fill:var(--mut); }
+  .mmap-block { margin:10px 0; display:inline-block; max-width:100%; border:1px solid var(--line); border-radius:6px; background:#fff; padding:4px; }
+  .mmap-block img { display:block; max-width:100%; height:auto; cursor:pointer; }
+  .mmap-block .mm-bar { text-align:right; padding-top:3px; }
+  .mmap-block .mm-bar button { font-size:12px; padding:1px 8px; }
+  .mm-err { color:#b03030; font-size:13px; padding:6px; }
+  .mm-overlay { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100; display:flex; align-items:center; justify-content:center; }
+  .mm-dlg { width:min(1200px,94vw); height:min(760px,90vh); background:#fff; border-radius:8px; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.4); }
+  .mm-head { display:flex; gap:6px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .mm-head .mm-sp { flex:1; }
+  .mm-st { font-size:12px; margin-left:8px; }
+  .mm-body { flex:1; min-height:0; display:flex; }
+  .mm-cv { flex:1; min-width:0; position:relative; overflow:hidden; }
+  .mm-cv canvas { display:block; touch-action:none; }
+  .mm-yaml { width:300px; border:0; border-left:1px solid var(--line); padding:10px; font:12px/1.45 ui-monospace,monospace; resize:none; outline:none; }
+  .mm-hint { font-size:11px; color:var(--mut); padding:4px 12px; border-top:1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -109,6 +124,7 @@
     <button id="btn-view" class="on">View</button>
     <button id="btn-edit">Edit</button>
     <button id="btn-save" class="hidden">Save</button>
+    <button id="btn-move" title="Move or rename the open note (or the selected node on the map); links to and from it are updated">Move</button>
     <button id="btn-delete" title="Delete the open note (or the selected node on the map)">Delete</button>
     <span id="nav"><button id="btn-back" title="Back to the previously opened note (Alt+Left)" disabled>◀</button><button id="btn-fwd" title="Forward to the next opened note (Alt+Right)" disabled>▶</button></span>
   </div>
@@ -136,7 +152,10 @@
       s.src = src; s.onload = ok; s.onerror = fail;
       document.head.appendChild(s);
     }
-    function app() { load('app.js', function () {}, function () {}); }
+    function noop() {}
+    function main() { load('app.js', noop, noop); }
+    // mmap.js (mind maps) goes first; the viewer still works if it fails to load.
+    function app() { load('mmap.js', main, main); }
     load('vendor/pixi.min.js', app, function () {
       load('https://cdn.jsdelivr.net/npm/pixi.js@7.4.2/dist/pixi.min.js', app, app);
     });

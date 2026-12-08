@@ -33,10 +33,12 @@
       const l = lines[i];
       let m;
       if ((m = /^```/.exec(l))) {
+        const info = l.replace(/^```\s*/, '').trim();
         const buf = []; i++;
         while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
         i++;
-        out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
+        if (info === 'orgo-mmap') out.push('<div class="mmap-block" data-src="' + esc(buf.join('\n')) + '"></div>');
+        else out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
       } else if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) {
         out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>'); i++;
       } else if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(l)) {
@@ -184,8 +186,69 @@
     if (m === 'view' && has) {
       const text = $('editor').value;
       if (/\.txt$/i.test(current)) $('view').innerHTML = '<pre class="plain">' + esc(text) + '</pre>';
-      else $('view').innerHTML = markdown(text);
+      else { $('view').innerHTML = markdown(text); hydrateMaps($('view'), current); }
     }
+  }
+
+  // ---- mind maps: ```orgo-mmap blocks render as generated images; a click opens the editor ----
+  function hydrateMaps(box, notePath) {
+    box.querySelectorAll('.mmap-block').forEach((el, n) => {
+      const src = el.dataset.src || '';
+      el.textContent = '';
+      let img;
+      try {
+        if (!window.OrgoMMap) throw new Error('mind-map code did not load');
+        const r = window.OrgoMMap.renderImage(src, { maxWidth: Math.max(300, Math.min(760, box.clientWidth - 40)) });
+        img = document.createElement('img');
+        img.src = r.url; img.width = r.width; img.height = r.height; img.alt = 'mind map';
+      } catch (e) {
+        el.innerHTML = '<div class="mm-err">Mind map error: ' + esc(e.message) + '</div>';
+      }
+      const bar = document.createElement('div');
+      bar.className = 'mm-bar';
+      const b = document.createElement('button');
+      b.textContent = 'Open mind-map editor';
+      b.onclick = () => openMapEditor(notePath, n, src);
+      bar.appendChild(b);
+      if (img) { img.title = 'Click to view and edit'; img.onclick = b.onclick; el.appendChild(img); }
+      el.appendChild(bar);
+    });
+  }
+
+  function openMapEditor(notePath, n, src) {
+    if (!window.OrgoMMap) { msg('The mind-map code did not load'); return; }
+    window.OrgoMMap.openEditor({ src, onSave: (newSrc) => replaceMapBlock(notePath, n, newSrc) });
+  }
+
+  // Replace the n-th ```orgo-mmap block of a note with newSrc and save the note.
+  function spliceMapBlock(text, n, newSrc) {
+    const lines = text.split('\n');
+    let seen = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^```\s*orgo-mmap\s*$/.test(lines[i])) continue;
+      let j = i + 1;
+      while (j < lines.length && !/^```/.test(lines[j])) j++;
+      if (++seen === n) { lines.splice(i + 1, j - i - 1, ...newSrc.split('\n')); return lines.join('\n'); }
+      i = j;
+    }
+    throw new Error('that mind map is no longer in the note');
+  }
+
+  async function replaceMapBlock(notePath, n, newSrc) {
+    if (notePath === current) {
+      $('editor').value = spliceMapBlock($('editor').value, n, newSrc);
+      dirty = true;
+      await save();
+      if (dirty) throw new Error($('msg').textContent || 'could not save the note');
+      if (mode === 'view') setMode('view');
+      return;
+    }
+    const f = await api('api/file?path=' + encodeURIComponent(notePath));
+    const text = spliceMapBlock(f.content, n, newSrc);
+    await api('api/file?path=' + encodeURIComponent(notePath) + '&baseModTime=' + encodeURIComponent(f.modTime), { method: 'PUT', body: text });
+    msg('Saved mind map');
+    if (notePath === previewPath) showPreview();
+    loadFiles();
   }
 
   async function save() {
@@ -1104,6 +1167,7 @@
       const f = await api('api/file?path=' + encodeURIComponent(path));
       if (seq !== previewSeq) return;
       $('pv-body').innerHTML = /\.txt$/i.test(path) ? '<pre class="plain">' + esc(f.content) + '</pre>' : markdown(f.content);
+      hydrateMaps($('pv-body'), path);
     } catch (e) {
       if (seq === previewSeq) $('pv-body').textContent = e.message;
     }
@@ -1127,6 +1191,36 @@
     }
     msg('Deleted ' + path);
     await loadFiles();
+  }
+
+  // Move/rename the open note (or the selected node on the map). The server rewrites links to it
+  // from other notes and the relative links inside it.
+  async function moveNote() {
+    const from = mapOn ? selected : current;
+    if (!from) { msg(mapOn ? 'Select a node on the map first' : 'Open a note first'); return; }
+    if (from === current && dirty && !confirm('This note has unsaved changes. Move it anyway (they will be lost)?')) return;
+    let to = prompt('Move ' + from + ' to (a new path or file name, relative to the notes directory):', from);
+    if (to === null) return;
+    to = to.trim().replace(/^\/+/, '');
+    if (!to || to === from || to.endsWith('/')) { if (to.endsWith('/')) msg('Add a file name after the folder'); return; }
+    if (!/\.\w+$/.test(to.split('/').pop())) to += from.slice(from.lastIndexOf('.'));
+    if (files.some((f) => f.path === to)) { msg('A note already exists at ' + to); return; }
+    try {
+      const r = await api('api/move?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to), { method: 'POST' });
+      const wasCurrent = from === current, wasSelected = from === selected;
+      if (wasSelected) selected = r.to;
+      for (let i = 0; i < navHist.length; i++) if (navHist[i] === from) navHist[i] = r.to;
+      if (wasCurrent) dirty = false;
+      await loadFiles();
+      if (wasCurrent) {
+        current = null;
+        if (!mapOn) await openNote(r.to, true);
+      } else if (current && !dirty && !mapOn && r.updated.includes(current)) {
+        await openNote(current, true); // its links changed on disk: reload it
+      }
+      if (mapOn) showPreview();
+      msg('Moved to ' + r.to + (r.updated.length ? ' (links updated in ' + r.updated.length + ' note' + (r.updated.length === 1 ? '' : 's') + ')' : ''));
+    } catch (e) { msg(e.message); }
   }
 
   // Dragging from one node to another appends "Linked to"/"Linked from" lines to the two notes.
@@ -1166,6 +1260,7 @@
     if (files.some((f) => f.path === p)) selectNode(p); else msg('No such note: ' + a.dataset.note);
   });
   $('btn-delete').onclick = deleteNote;
+  $('btn-move').onclick = moveNote;
   $('btn-back').onclick = () => navGo(-1);
   $('btn-fwd').onclick = () => navGo(1);
   document.addEventListener('keydown', (e) => {

@@ -1,0 +1,583 @@
+// orgonization mind maps: the orgo-mmap YAML schema, a small physics layout, a static image
+// renderer (for the markdown view) and a PixiJS viewer/editor dialog.
+//
+// Schema (all keys optional except a root's text):
+//
+//   title: Optional heading
+//   root:
+//     text: Central idea
+//     children:
+//       - text: A branch
+//         id: branch        # only needed to be the target of a dotted line
+//         links: [other]    # dotted lines to non-children: ids (or exact texts) of other nodes
+//         children:
+//           - A leaf        # a bare string is a node with just text
+//       - text: Other
+//         id: other
+//
+// Exposes window.OrgoMMap = { parse, serialize, renderImage, openEditor }.
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- YAML subset
+  // Block maps, block lists, quoted/plain scalars, flow lists of scalars, # comments. That is all
+  // the schema needs.
+  function stripComment(s) {
+    let q = null;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (q) { if (c === '\\' && q === '"') i++; else if (c === q) q = null; }
+      else if (c === '"' || c === "'") q = c;
+      else if (c === '#' && (i === 0 || /\s/.test(s[i - 1]))) return s.slice(0, i);
+    }
+    return s;
+  }
+
+  function scalar(s) {
+    s = s.trim();
+    if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
+      try { return JSON.parse(s); } catch (e) { return s.slice(1, -1); }
+    }
+    if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") return s.slice(1, -1).replace(/''/g, "'");
+    return s;
+  }
+
+  function flowList(s) {
+    const inner = s.trim().slice(1, -1);
+    const out = [];
+    let cur = '', q = null;
+    for (let i = 0; i < inner.length; i++) {
+      const c = inner[i];
+      if (q) { cur += c; if (c === '\\' && q === '"') cur += inner[++i] || ''; else if (c === q) q = null; }
+      else if (c === '"' || c === "'") { q = c; cur += c; }
+      else if (c === ',') { out.push(cur); cur = ''; }
+      else cur += c;
+    }
+    if (cur.trim() !== '') out.push(cur);
+    return out.map(scalar);
+  }
+
+  function value(s) {
+    s = s.trim();
+    if (s[0] === '[' && s[s.length - 1] === ']') return flowList(s);
+    return scalar(s);
+  }
+
+  function splitKey(t) { // "key: rest" -> [key, rest] or null
+    const m = /^((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^:"'\s][^:]*?))\s*:(?:\s+(.*))?$/.exec(t);
+    return m ? [scalar(m[1]), m[2] === undefined ? '' : m[2]] : null;
+  }
+
+  function parseYAML(src) {
+    const lines = [];
+    src.replace(/\r\n?/g, '\n').split('\n').forEach((raw) => {
+      if (/^\t/.test(raw)) throw new Error('tabs are not allowed for indentation');
+      const t = stripComment(raw).replace(/\s+$/, '');
+      if (t.trim() === '') return;
+      lines.push({ indent: t.length - t.trimStart().length, text: t.trim() });
+    });
+    let pos = 0;
+    function block(indent) {
+      const first = lines[pos];
+      if (!first || first.indent < indent) return null;
+      return /^-(\s|$)/.test(first.text) ? list(first.indent) : map(first.indent);
+    }
+    function list(indent) {
+      const out = [];
+      while (pos < lines.length && lines[pos].indent === indent && /^-(\s|$)/.test(lines[pos].text)) {
+        const l = lines[pos];
+        const rest = l.text.replace(/^-\s*/, '');
+        if (rest === '') { pos++; out.push(block(indent + 1)); continue; }
+        if (splitKey(rest) && rest[0] !== '[' && rest[0] !== '"' && rest[0] !== "'") {
+          // "- key: v" starts a map whose later keys sit at indent + 2
+          l.indent = indent + (l.text.length - rest.length);
+          l.text = rest;
+          out.push(map(l.indent));
+        } else { pos++; out.push(value(rest)); }
+      }
+      return out;
+    }
+    function map(indent) {
+      const out = {};
+      while (pos < lines.length && lines[pos].indent === indent && !/^-(\s|$)/.test(lines[pos].text)) {
+        const kv = splitKey(lines[pos].text);
+        if (!kv) throw new Error('cannot read "' + lines[pos].text + '"');
+        pos++;
+        if (kv[1] !== '') out[kv[0]] = value(kv[1]);
+        else {
+          const nxt = lines[pos];
+          // a list may sit at the same indent as its key
+          if (nxt && (nxt.indent > indent || (nxt.indent === indent && /^-(\s|$)/.test(nxt.text)))) out[kv[0]] = block(nxt.indent);
+          else out[kv[0]] = '';
+        }
+      }
+      if (pos < lines.length && lines[pos].indent > indent) throw new Error('unexpected indentation at "' + lines[pos].text + '"');
+      return out;
+    }
+    if (!lines.length) return {};
+    const doc = block(lines[0].indent);
+    if (pos < lines.length) throw new Error('unexpected "' + lines[pos].text + '"');
+    return doc;
+  }
+
+  function q(s) { // emit a scalar, quoting only when needed
+    s = String(s);
+    return s !== '' && !/^[\s\-?:,\[\]{}#&*!|>'"%@`]|[:#]\s|:$|\s$|[,\[\]]/.test(s) && !/^(true|false|null|~)$/i.test(s) ? s : JSON.stringify(s);
+  }
+
+  // ---------------------------------------------------------------- model
+  // node: { text, id, links: [ref...], children: [node...] } plus layout fields x,y,vx,vy,w,h.
+  function toNode(v, where) {
+    if (v === null || v === undefined) return { text: '', id: '', links: [], children: [] };
+    if (typeof v !== 'object' || Array.isArray(v)) return { text: String(v), id: '', links: [], children: [] };
+    const links = v.links === undefined || v.links === '' ? [] : Array.isArray(v.links) ? v.links.map(String) : [String(v.links)];
+    let kids = v.children === undefined || v.children === '' ? [] : v.children;
+    if (!Array.isArray(kids)) throw new Error('"children" of "' + (v.text || where) + '" must be a list');
+    return {
+      text: v.text === undefined ? '' : String(v.text),
+      id: v.id === undefined ? '' : String(v.id),
+      links: links,
+      children: kids.map((k, i) => toNode(k, where + '.' + i)),
+    };
+  }
+
+  function parse(src) {
+    const doc = parseYAML(src);
+    if (Array.isArray(doc) || typeof doc !== 'object') throw new Error('a mind map is a YAML map with a "root"');
+    const rootSrc = doc.root !== undefined ? doc.root : (doc.text !== undefined ? doc : null);
+    if (rootSrc === null) throw new Error('missing "root"');
+    const m = { title: doc.title === undefined ? '' : String(doc.title), root: toNode(rootSrc, 'root') };
+    if (!m.root.text) m.root.text = m.title || 'Mind map';
+    return m;
+  }
+
+  function serialize(m) {
+    const out = [];
+    if (m.title) out.push('title: ' + q(m.title));
+    out.push('root:');
+    function emit(n, ind, lead) {
+      const pad = ' '.repeat(ind);
+      if (!n.id && !n.links.length && !n.children.length && lead === '- ') { out.push(pad + '- ' + q(n.text)); return; }
+      const keys = ['text: ' + q(n.text)];
+      if (n.id) keys.push('id: ' + q(n.id));
+      if (n.links.length) keys.push('links: [' + n.links.map(q).join(', ') + ']');
+      keys.forEach((k, i) => out.push(pad + (i === 0 ? lead : ' '.repeat(lead.length)) + k));
+      if (n.children.length) {
+        out.push(pad + ' '.repeat(lead.length) + 'children:');
+        n.children.forEach((c) => emit(c, ind + lead.length + 2, '- '));
+      }
+    }
+    emit(m.root, 2, '');
+    return out.join('\n') + '\n';
+  }
+
+  function flatten(m) {
+    const nodes = [], edges = [];
+    (function walk(n, parent, depth, branch) {
+      n.depth = depth; n.parent = parent; n.branch = branch;
+      nodes.push(n);
+      if (parent) edges.push([parent, n]);
+      n.children.forEach((c, i) => walk(c, n, depth + 1, depth === 0 ? i : branch));
+    })(m.root, null, 0, -1);
+    const byRef = new Map();
+    nodes.forEach((n) => { if (n.id) byRef.set(n.id, n); });
+    nodes.forEach((n) => { if (!byRef.has(n.text)) byRef.set(n.text, n); });
+    const dotted = [], seen = new Set();
+    nodes.forEach((n) => n.links.forEach((r) => {
+      const t = byRef.get(r);
+      if (!t || t === n || t.parent === n || n.parent === t) return; // dotted lines join non-children only
+      const k = nodes.indexOf(n) < nodes.indexOf(t) ? nodes.indexOf(n) + '-' + nodes.indexOf(t) : nodes.indexOf(t) + '-' + nodes.indexOf(n);
+      if (seen.has(k)) return;
+      seen.add(k); dotted.push([n, t]);
+    }));
+    return { nodes, edges, dotted, byRef };
+  }
+
+  // ---------------------------------------------------------------- layout + physics
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  function size(n) {
+    const fs = n.depth === 0 ? 16 : 13;
+    measureCtx.font = (n.depth === 0 ? '600 ' : '') + fs + 'px system-ui, sans-serif';
+    n.fs = fs;
+    n.w = Math.min(220, Math.max(46, measureCtx.measureText(n.text || ' ').width + 22));
+    n.h = fs + 14;
+  }
+
+  function leaves(n) { return n.children.length ? n.children.reduce((s, c) => s + leaves(c), 0) : 1; }
+
+  // keep: optional Map of key (id or text) -> an old node whose position to inherit.
+  // preserve: keep the positions nodes already have (same objects, after an edit); only nodes
+  // without one (new ones) get a radial position.
+  function initLayout(m, keep, preserve) {
+    // radial tree: a subtree gets an angular wedge sized by its leaf count
+    function place(n, a0, a1, depth) {
+      const a = (a0 + a1) / 2, r = depth * 120;
+      if (!(preserve && isFinite(n.x) && isFinite(n.y))) { n.x = Math.cos(a) * r; n.y = Math.sin(a) * r; }
+      n.vx = n.vy = 0;
+      const total = leaves(n);
+      let at = a0;
+      n.children.forEach((c) => { const span = (a1 - a0) * leaves(c) / total; place(c, at, at + span, depth + 1); at += span; });
+    }
+    place(m.root, -Math.PI / 2, Math.PI * 1.5, 0);
+    const g = flatten(m);
+    g.nodes.forEach(size);
+    if (keep) g.nodes.forEach((n) => { const k = keep.get(n.id || n.text); if (k) { n.x = k.x; n.y = k.y; } });
+    return g;
+  }
+
+  // One damped physics step. alpha cools towards 0 so the layout settles quickly.
+  function step(g, alpha) {
+    const ns = g.nodes;
+    for (let i = 0; i < ns.length; i++) {
+      for (let j = i + 1; j < ns.length; j++) {
+        const a = ns[i], b = ns[j];
+        let dx = b.x - a.x, dy = b.y - a.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        const reach = (a.w + b.w) / 2 + 36;
+        if (d < reach) {
+          const f = (reach - d) * 0.09 * alpha;
+          dx /= d; dy /= d;
+          if (!a.pin) { a.vx -= dx * f; a.vy -= dy * f; }
+          if (!b.pin) { b.vx += dx * f; b.vy += dy * f; }
+        }
+      }
+    }
+    function spring(a, b, len, k) {
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+      const f = (d - len) * k * alpha, fx = dx / d * f, fy = dy / d * f;
+      if (!a.pin) { a.vx += fx; a.vy += fy; }
+      if (!b.pin) { b.vx -= fx; b.vy -= fy; }
+    }
+    g.edges.forEach(([a, b]) => spring(a, b, (a.w + b.w) / 2 + 50, 0.12));
+    g.dotted.forEach(([a, b]) => spring(a, b, (a.w + b.w) / 2 + 150, 0.025));
+    ns.forEach((n) => {
+      if (n.pin) { n.vx = n.vy = 0; return; }
+      n.vx -= n.x * 0.002 * alpha; n.vy -= n.y * 0.002 * alpha;
+      n.vx *= 0.55; n.vy *= 0.55;
+      const sp = Math.hypot(n.vx, n.vy);
+      if (sp > 18) { n.vx *= 18 / sp; n.vy *= 18 / sp; }
+      n.x += n.vx; n.y += n.vy;
+    });
+  }
+
+  function settle(g, ticks) {
+    let alpha = 1;
+    for (let i = 0; i < ticks; i++) { step(g, alpha); alpha = Math.max(0.05, alpha * 0.985); }
+  }
+
+  const PALETTE = ['#2b6cb0', '#2f855a', '#c05621', '#6b46c1', '#b83280', '#0987a0', '#975a16', '#c53030'];
+  function color(n) { return n.depth === 0 ? '#2d3748' : PALETTE[n.branch % PALETTE.length]; }
+
+  function bounds(g, pad) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    g.nodes.forEach((n) => {
+      x0 = Math.min(x0, n.x - n.w / 2); x1 = Math.max(x1, n.x + n.w / 2);
+      y0 = Math.min(y0, n.y - n.h / 2); y1 = Math.max(y1, n.y + n.h / 2);
+    });
+    return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+  }
+
+  // ---------------------------------------------------------------- static image
+  function rrect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+  }
+
+  // Lay the map out (settled, not live) and draw it to an image. Returns { url, width, height }.
+  function renderImage(src, opts) {
+    opts = opts || {};
+    const m = parse(src);
+    const g = initLayout(m);
+    settle(g, 260);
+    const b = bounds(g, 18), maxW = opts.maxWidth || 760;
+    let sc = Math.min(1, maxW / (b.x1 - b.x0));
+    const W = Math.ceil((b.x1 - b.x0) * sc), H = Math.ceil((b.y1 - b.y0) * sc);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cv = document.createElement('canvas');
+    cv.width = W * dpr; cv.height = H * dpr;
+    const ctx = cv.getContext('2d');
+    ctx.scale(dpr * sc, dpr * sc);
+    ctx.translate(-b.x0, -b.y0);
+    ctx.fillStyle = '#fff'; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    ctx.lineCap = 'round';
+    g.edges.forEach(([a, c]) => {
+      ctx.strokeStyle = color(c); ctx.globalAlpha = 0.55; ctx.lineWidth = 2.5; ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke();
+    });
+    ctx.globalAlpha = 0.9; ctx.strokeStyle = '#c05621'; ctx.lineWidth = 1.6; ctx.setLineDash([2, 5]);
+    g.dotted.forEach(([a, c]) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); });
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    g.nodes.forEach((n) => {
+      ctx.fillStyle = color(n); rrect(ctx, n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, n.h / 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = (n.depth === 0 ? '600 ' : '') + n.fs + 'px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(clip(n.text, n.w - 14), n.x, n.y + 1);
+    });
+    if (m.title) { ctx.fillStyle = '#718096'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(m.title, b.x0 + 6, b.y0 + 4); }
+    return { url: cv.toDataURL('image/png'), width: W, height: H };
+  }
+
+  function clip(text, w) {
+    if (measureCtx.measureText(text).width <= w) return text;
+    let t = text;
+    while (t.length > 1 && measureCtx.measureText(t + '…').width > w) t = t.slice(0, -1);
+    return t + '…';
+  }
+
+  // ---------------------------------------------------------------- editor dialog (PixiJS)
+  function openEditor(o) {
+    const ov = document.createElement('div');
+    ov.className = 'mm-overlay';
+    ov.innerHTML =
+      '<div class="mm-dlg">' +
+      '<div class="mm-head"><b>Mind map</b><span class="mm-st"></span><span class="mm-sp"></span>' +
+      '<button data-a="add">Add child</button><button data-a="ren">Rename</button><button data-a="del">Delete node</button>' +
+      '<button data-a="save" class="on">Save</button><button data-a="cancel">Cancel</button></div>' +
+      '<div class="mm-body"><div class="mm-cv"></div><textarea class="mm-yaml" spellcheck="false"></textarea></div>' +
+      '<div class="mm-hint">Click a node to select it · double-click to rename · drag to move · Shift-drag onto another node to add or remove a dotted line · drag the background to pan, wheel to zoom</div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    const cvBox = ov.querySelector('.mm-cv'), ta = ov.querySelector('.mm-yaml'), st = ov.querySelector('.mm-st');
+    let model, g, selected = null, alpha = 1, raf = 0, dirtyText = false, closed = false;
+    const view = { x: 0, y: 0, k: 1 };
+
+    function status(t, bad) { st.textContent = t || ''; st.style.color = bad ? '#b03030' : '#777'; }
+
+    function load(src, keep) {
+      model = parse(src);
+      g = initLayout(model, keep);
+      if (!keep) settle(g, 260);
+      selected = null; alpha = 0.6;
+    }
+    function sync() { ta.value = serialize(model); dirtyText = true; }
+    // After an edit the model's nodes are the same objects, so they keep their positions.
+    function reflow() { g = initLayout(model, null, true); alpha = 0.7; kick(); }
+
+    try { load(o.src); } catch (e) { model = { title: '', root: { text: 'Mind map', id: '', links: [], children: [] } }; g = initLayout(model); status(e.message, true); }
+    ta.value = o.src.replace(/\s+$/, '') + '\n';
+
+    // ---- renderer: PixiJS when available, else a 2D canvas fallback
+    const hasPixi = typeof PIXI !== 'undefined';
+    let app, world, gfx, labels = new Map(), cv2;
+    let draw;
+    const cssW = () => cvBox.clientWidth || 600, cssH = () => cvBox.clientHeight || 400;
+    function fit() {
+      const b = bounds(g, 30), w = cssW(), h = cssH();
+      view.k = Math.min(1.2, w / (b.x1 - b.x0), h / (b.y1 - b.y0));
+      view.x = w / 2 - (b.x0 + b.x1) / 2 * view.k; view.y = h / 2 - (b.y0 + b.y1) / 2 * view.k;
+    }
+    function toWorld(px, py) { return { x: (px - view.x) / view.k, y: (py - view.y) / view.k }; }
+
+    if (hasPixi) {
+      app = new PIXI.Application({ resizeTo: cvBox, backgroundColor: 0xffffff, antialias: true, resolution: window.devicePixelRatio || 1, autoDensity: true });
+      cvBox.appendChild(app.view);
+      world = new PIXI.Container(); app.stage.addChild(world);
+      gfx = new PIXI.Graphics(); world.addChild(gfx);
+      const hex = (s) => parseInt(s.slice(1), 16);
+      draw = function (drag) {
+        world.position.set(view.x, view.y); world.scale.set(view.k);
+        gfx.clear();
+        g.edges.forEach(([a, c]) => { gfx.lineStyle(2.5, hex(color(c)), 0.55); gfx.moveTo(a.x, a.y); gfx.lineTo(c.x, c.y); });
+        gfx.lineStyle(0);
+        g.dotted.forEach(([a, c]) => dashed(gfx, a, c, 0xc05621, 1.6, 2, 5));
+        if (drag) dashed(gfx, drag.from, drag.to, 0xc05621, 2.2, 5, 4);
+        const live = new Set();
+        g.nodes.forEach((n) => {
+          live.add(n);
+          if (selected === n) { gfx.lineStyle(3, 0x000000, 0.9); } else gfx.lineStyle(0);
+          gfx.beginFill(hex(color(n))); gfx.drawRoundedRect(n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, n.h / 2); gfx.endFill();
+          let t = labels.get(n);
+          if (!t) { t = new PIXI.Text('', { fontFamily: 'system-ui, sans-serif', fill: 0xffffff }); t.anchor.set(0.5); world.addChild(t); labels.set(n, t); }
+          const want = clip(n.text, n.w - 14);
+          if (t.text !== want) t.text = want;
+          t.style.fontSize = n.fs; t.style.fontWeight = n.depth === 0 ? '600' : '400';
+          t.position.set(n.x, n.y + 1);
+        });
+        for (const [n, t] of labels) if (!live.has(n)) { world.removeChild(t); t.destroy(); labels.delete(n); }
+      };
+    } else {
+      cv2 = document.createElement('canvas'); cvBox.appendChild(cv2);
+      draw = function (drag) {
+        const dpr = window.devicePixelRatio || 1, w = cssW(), h = cssH();
+        if (cv2.width !== w * dpr || cv2.height !== h * dpr) { cv2.width = w * dpr; cv2.height = h * dpr; cv2.style.width = w + 'px'; cv2.style.height = h + 'px'; }
+        const ctx = cv2.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
+        g.edges.forEach(([a, c]) => { ctx.strokeStyle = color(c); ctx.globalAlpha = 0.55; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); });
+        ctx.globalAlpha = 1; ctx.strokeStyle = '#c05621'; ctx.lineWidth = 1.6; ctx.setLineDash([2, 5]);
+        g.dotted.forEach(([a, c]) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); });
+        if (drag) { ctx.beginPath(); ctx.moveTo(drag.from.x, drag.from.y); ctx.lineTo(drag.to.x, drag.to.y); ctx.stroke(); }
+        ctx.setLineDash([]);
+        g.nodes.forEach((n) => {
+          ctx.fillStyle = color(n); rrect(ctx, n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, n.h / 2); ctx.fill();
+          if (selected === n) { ctx.strokeStyle = '#000'; ctx.lineWidth = 3; ctx.stroke(); }
+          ctx.fillStyle = '#fff'; ctx.font = n.fs + 'px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(clip(n.text, n.w - 14), n.x, n.y + 1);
+        });
+      };
+    }
+    function dashed(gr, a, b, col, wd, on, off) {
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+      gr.lineStyle(wd, col, 0.9);
+      for (let p = 0; p < d; p += on + off) {
+        gr.moveTo(a.x + ux * p, a.y + uy * p);
+        const e = Math.min(d, p + on);
+        gr.lineTo(a.x + ux * e, a.y + uy * e);
+      }
+    }
+
+    // ---- animation: physics runs while it is cooling, or while something is dragged
+    let dragState = null;
+    function frame() {
+      raf = 0;
+      if (closed) return;
+      if (alpha > 0.04 || dragState) { step(g, Math.max(alpha, dragState ? 0.3 : 0)); alpha *= 0.985; }
+      draw(dragState && dragState.link ? { from: dragState.node, to: dragState.at } : null);
+      if (alpha > 0.04 || dragState) raf = requestAnimationFrame(frame);
+    }
+    function kick() { if (!raf && !closed) raf = requestAnimationFrame(frame); }
+
+    function pick(wx, wy) {
+      for (let i = g.nodes.length - 1; i >= 0; i--) {
+        const n = g.nodes[i];
+        if (Math.abs(wx - n.x) <= n.w / 2 && Math.abs(wy - n.y) <= n.h / 2) return n;
+      }
+      return null;
+    }
+
+    const el = hasPixi ? app.view : cv2;
+    function pt(e) { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    el.addEventListener('pointerdown', (e) => {
+      const p = pt(e), w = toWorld(p.x, p.y), n = pick(w.x, w.y);
+      el.setPointerCapture(e.pointerId);
+      if (n) {
+        selected = n;
+        dragState = { node: n, link: e.shiftKey, at: { x: w.x, y: w.y }, moved: false, ox: n.x - w.x, oy: n.y - w.y };
+        if (!e.shiftKey) n.pin = true;
+      } else { selected = null; dragState = { pan: true, sx: p.x, sy: p.y, vx: view.x, vy: view.y }; }
+      kick();
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!dragState) return;
+      const p = pt(e);
+      if (dragState.pan) { view.x = dragState.vx + p.x - dragState.sx; view.y = dragState.vy + p.y - dragState.sy; draw(null); return; }
+      const w = toWorld(p.x, p.y);
+      dragState.moved = true;
+      if (dragState.link) dragState.at = { x: w.x, y: w.y };
+      else { dragState.node.x = w.x + dragState.ox; dragState.node.y = w.y + dragState.oy; }
+      kick();
+    });
+    el.addEventListener('pointerup', (e) => {
+      const d = dragState; dragState = null;
+      if (!d) { return; }
+      if (d.node) {
+        d.node.pin = false;
+        if (d.link && d.moved) {
+          const w = toWorld(pt(e).x, pt(e).y), t = pick(w.x, w.y);
+          if (t && t !== d.node) toggleLink(d.node, t);
+        }
+      }
+      alpha = Math.max(alpha, 0.3); kick();
+    });
+    el.addEventListener('dblclick', (e) => {
+      const p = pt(e), w = toWorld(p.x, p.y), n = pick(w.x, w.y);
+      if (n) { selected = n; rename(); }
+    });
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const p = pt(e), w = toWorld(p.x, p.y), k = Math.max(0.2, Math.min(4, view.k * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+      view.k = k; view.x = p.x - w.x * k; view.y = p.y - w.y * k; draw(null);
+    }, { passive: false });
+
+    // ---- edits
+    function ref(n) { // how a link names its target: its id, creating one when it has none
+      if (!n.id) {
+        const used = new Set(g.nodes.map((x) => x.id));
+        let base = n.text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'node', id = base, i = 2;
+        while (used.has(id) || g.nodes.some((x) => x !== n && x.text === id)) id = base + '-' + i++;
+        n.id = id;
+      }
+      return n.id;
+    }
+    function names(n) { return [n.id, n.text].filter(Boolean); }
+    function toggleLink(a, b) {
+      if (a.parent === b || b.parent === a) { status('Dotted lines join nodes that are not parent and child', true); return; }
+      const has = (x, y) => x.links.some((r) => names(y).includes(r));
+      if (has(a, b) || has(b, a)) {
+        [[a, b], [b, a]].forEach(([x, y]) => { x.links = x.links.filter((r) => !names(y).includes(r)); });
+      } else a.links.push(ref(b));
+      sync(); reflow(); status('');
+    }
+    function add() {
+      const p = selected || model.root;
+      const t = prompt('Text of the new node under "' + p.text + '":');
+      if (!t) return;
+      const n = { text: t, id: '', links: [], children: [] };
+      p.children.push(n);
+      n.x = p.x + 60; n.y = p.y + 40;
+      selected = n;
+      sync(); reflow();
+    }
+    function rename() {
+      if (!selected) { status('Select a node first', true); return; }
+      const t = prompt('Node text:', selected.text);
+      if (t === null || t === '') return;
+      const old = selected.text;
+      g.nodes.forEach((n) => { n.links = n.links.map((r) => (r === old && !selected.id ? t : r)); });
+      selected.text = t;
+      sync(); reflow();
+    }
+    function del() {
+      if (!selected) { status('Select a node first', true); return; }
+      if (!selected.parent) { status('The root cannot be deleted', true); return; }
+      const gone = new Set(); (function c(n) { gone.add(n); n.children.forEach(c); })(selected);
+      const goneNames = new Set(); gone.forEach((n) => names(n).forEach((x) => goneNames.add(x)));
+      selected.parent.children = selected.parent.children.filter((x) => x !== selected);
+      g.nodes.forEach((n) => { n.links = n.links.filter((r) => !goneNames.has(r)); });
+      selected = null;
+      sync(); reflow();
+    }
+
+    ta.addEventListener('input', () => {
+      dirtyText = true;
+      clearTimeout(ta._t);
+      ta._t = setTimeout(() => {
+        try {
+          const keep = new Map(); g.nodes.forEach((n) => keep.set(n.id || n.text, n));
+          model = parse(ta.value); g = initLayout(model, keep); selected = null; alpha = 0.7; status(''); kick();
+        } catch (err) { status(err.message, true); }
+      }, 350);
+    });
+
+    function close() {
+      closed = true; if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey, true);
+      if (app) app.destroy(true, { children: true });
+      ov.remove();
+    }
+    async function save() {
+      try { parse(ta.value); } catch (err) { status(err.message, true); return; }
+      status('Saving…');
+      try { await o.onSave(ta.value.replace(/\s+$/, '')); close(); } catch (err) { status(err.message, true); }
+    }
+    function onKey(e) {
+      if (e.key === 'Escape' && document.activeElement !== ta) { e.stopPropagation(); close(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); save(); }
+      else if (e.key === 'Delete' && document.activeElement === document.body) del();
+    }
+    window.addEventListener('keydown', onKey, true);
+    ov.addEventListener('click', (e) => {
+      const a = e.target.dataset && e.target.dataset.a;
+      if (a === 'add') add(); else if (a === 'ren') rename(); else if (a === 'del') del();
+      else if (a === 'save') save(); else if (a === 'cancel') close();
+    });
+    window.addEventListener('resize', () => { if (!closed) draw(null); });
+    // the box has its size only once attached; fit then
+    requestAnimationFrame(() => { fit(); kick(); });
+  }
+
+  window.OrgoMMap = { parse: parse, serialize: serialize, renderImage: renderImage, openEditor: openEditor };
+})();
