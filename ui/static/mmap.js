@@ -349,7 +349,7 @@
       '<label>Link<input class="md-l" spellcheck="false" placeholder="https://…"></label>' +
       '<div class="md-note">Click empty space to see the YAML.</div></div>' +
       '<textarea class="mm-yaml" spellcheck="false"></textarea></div>' +
-      '<div class="mm-hint">Click a node to select it, then use its handles: + adds an unnamed child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent, the paperclip opens the link of the node · the right pane edits the selected node's title, description and link · double-click a node to rename it in place · click a dotted line to select it, then − (or Delete) removes it · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
+      '<div class="mm-hint">Click a node to select it, then use its handles: + adds an unnamed child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent, the paperclip opens the link of the node · the right pane edits the title, description and link of the selected node · double-click a node to rename it in place · click a dotted line to select it, then − (or Delete) removes it · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
       '</div>';
     document.body.appendChild(ov);
     const cvBox = ov.querySelector('.mm-cv'), ta = ov.querySelector('.mm-yaml'), st = ov.querySelector('.mm-st');
