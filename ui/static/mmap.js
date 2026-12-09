@@ -9,6 +9,8 @@
 //     children:
 //       - text: A branch
 //         id: branch        # only needed to be the target of a dotted line
+//         description: Longer text about the node   # optional; omitted when empty
+//         link: https://example.com                 # optional single URL; omitted when empty
 //         links: [other]    # dotted lines to non-children: ids (or exact texts) of other nodes
 //         children:
 //           - A leaf        # a bare string is a node with just text
@@ -122,7 +124,7 @@
 
   function q(s) { // emit a scalar, quoting only when needed
     s = String(s);
-    return s !== '' && !/^[\s\-?:,\[\]{}#&*!|>'"%@`]|[:#]\s|:$|\s$|[,\[\]]/.test(s) && !/^(true|false|null|~)$/i.test(s) ? s : JSON.stringify(s);
+    return s !== '' && !/[\n\r]/.test(s) && !/^[\s\-?:,\[\]{}#&*!|>'"%@`]|[:#]\s|:$|\s$|[,\[\]]/.test(s) && !/^(true|false|null|~)$/i.test(s) ? s : JSON.stringify(s);
   }
 
   // ---------------------------------------------------------------- model
@@ -136,6 +138,8 @@
     return {
       text: v.text === undefined ? '' : String(v.text),
       id: v.id === undefined ? '' : String(v.id),
+      desc: v.description === undefined || v.description === null ? '' : String(v.description),
+      url: v.link === undefined || v.link === null ? '' : String(v.link),
       links: links,
       children: kids.map((k, i) => toNode(k, where + '.' + i)),
     };
@@ -157,9 +161,11 @@
     out.push('root:');
     function emit(n, ind, lead) {
       const pad = ' '.repeat(ind);
-      if (!n.id && !n.links.length && !n.children.length && lead === '- ') { out.push(pad + '- ' + q(n.text)); return; }
+      if (!n.id && !n.desc && !n.url && !n.links.length && !n.children.length && lead === '- ') { out.push(pad + '- ' + q(n.text)); return; }
       const keys = ['text: ' + q(n.text)];
       if (n.id) keys.push('id: ' + q(n.id));
+      if (n.desc) keys.push('description: ' + q(n.desc));
+      if (n.url) keys.push('link: ' + q(n.url));
       if (n.links.length) keys.push('links: [' + n.links.map(q).join(', ') + ']');
       keys.forEach((k, i) => out.push(pad + (i === 0 ? lead : ' '.repeat(lead.length)) + k));
       if (n.children.length) {
@@ -337,8 +343,13 @@
       '<div class="mm-head"><b>Mind map</b><span class="mm-st"></span><span class="mm-sp"></span>' +
       '<button data-a="undo" disabled>Undo</button><button data-a="add">Add child</button><button data-a="ren">Rename</button><button data-a="del">Delete node</button>' +
       '<button data-a="save" class="on">Save</button><button data-a="cancel">Cancel</button></div>' +
-      '<div class="mm-body"><div class="mm-cv"></div><textarea class="mm-yaml" spellcheck="false"></textarea></div>' +
-      '<div class="mm-hint">Click a node to select it, then use its handles: + adds an unnamed child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent · double-click a node to rename it in place · click a dotted line to select it, then − (or Delete) removes it · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
+      '<div class="mm-body"><div class="mm-cv"></div><div class="mm-det hidden">' +
+      '<label>Title<input class="md-t" spellcheck="false"></label>' +
+      '<label>Description<textarea class="md-d" rows="7" spellcheck="false"></textarea></label>' +
+      '<label>Link<input class="md-l" spellcheck="false" placeholder="https://…"></label>' +
+      '<div class="md-note">Click empty space to see the YAML.</div></div>' +
+      '<textarea class="mm-yaml" spellcheck="false"></textarea></div>' +
+      '<div class="mm-hint">Click a node to select it, then use its handles: + adds an unnamed child, − deletes a leaf, ● drag onto a node for a dotted line, ^ drag onto a node to re-parent, the paperclip opens the node's link · the right pane edits the selected node's title, description and link · double-click a node to rename it in place · click a dotted line to select it, then − (or Delete) removes it · drag to move · Shift-drag also toggles a dotted line · Ctrl+Z undoes · drag the background to pan, wheel to zoom</div>' +
       '</div>';
     document.body.appendChild(ov);
     const cvBox = ov.querySelector('.mm-cv'), ta = ov.querySelector('.mm-yaml'), st = ov.querySelector('.mm-st');
@@ -439,8 +450,15 @@
       if (n.parent && !n.children.length) kinds.push('del');
       kinds.push('link');
       if (n.parent) kinds.push('up');
+      if (safeUrl(n.url)) kinds.push('clip');
       const k = view.k, y = n.y + n.h / 2 + 18 / k;
       return kinds.map((kind, i) => ({ kind: kind, x: n.x + (i - (kinds.length - 1) / 2) * HGAP / k, y: y, r: HR / k }));
+    }
+    function safeUrl(s) { // http(s)/mailto only; a bare "example.com" gets https://
+      s = (s || '').trim();
+      if (!s) return null;
+      if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return /^(https?:|mailto:)/i.test(s) ? s : null;
+      return 'https://' + s.replace(/^\/+/, '');
     }
     function hitHandle(wx, wy) {
       for (const h of handles(selected)) if (Math.hypot(wx - h.x, wy - h.y) <= h.r + 2 / view.k) return h;
@@ -452,6 +470,11 @@
       if (h.kind === 'add') { c.line(h.x - 5 * u, h.y, h.x + 5 * u, h.y, line, 2 * u); c.line(h.x, h.y - 5 * u, h.x, h.y + 5 * u, line, 2 * u); }
       else if (h.kind === 'del') c.line(h.x - 5 * u, h.y, h.x + 5 * u, h.y, line, 2 * u);
       else if (h.kind === 'link') c.dot(h.x, h.y, 2.8 * u, line);
+      else if (h.kind === 'clip') { // paperclip
+        const P = [[-2.5, 2], [-2.5, -2.5], [-0.5, -4.5], [1.5, -2.5], [1.5, 3], [-0.5, 4.8], [-2.5, 3.2]];
+        for (let i = 0; i + 1 < P.length; i++) c.line(h.x + P[i][0] * u, h.y + P[i][1] * u, h.x + P[i + 1][0] * u, h.y + P[i + 1][1] * u, line, 1.5 * u);
+        c.line(h.x - 0.5 * u, h.y - 1.5 * u, h.x - 0.5 * u, h.y + 2 * u, line, 1.5 * u);
+      }
       else { c.line(h.x - 5 * u, h.y + 3 * u, h.x, h.y - 3 * u, line, 2 * u); c.line(h.x, h.y - 3 * u, h.x + 5 * u, h.y + 3 * u, line, 2 * u); }
     }
     function drawHandles(c) {
@@ -501,7 +524,35 @@
       }
     }
 
-    { const rawDraw = draw; draw = function (d) { rawDraw(d); placeRename(); }; } // keep the rename box on its node
+    // ---- details pane: with a node selected the right pane shows its title, description and
+    // link (not the YAML); with nothing selected it shows the YAML.
+    const det = ov.querySelector('.mm-det'), dT = det.querySelector('.md-t'), dD = det.querySelector('.md-d'), dL = det.querySelector('.md-l');
+    let detNode = null, detKey = null;
+    function refreshDetails() {
+      const n = selected && g.nodes.includes(selected) ? selected : null;
+      const key = n ? n.text + '\u0000' + (n.desc || '') + '\u0000' + (n.url || '') : null;
+      if (n === detNode && key === detKey) return;
+      detNode = n; detKey = key;
+      det.classList.toggle('hidden', !n); ta.classList.toggle('hidden', !!n);
+      if (n) { dT.value = n.text; dD.value = n.desc || ''; dL.value = n.url || ''; }
+    }
+    function detEdit(field, val) { // commit one field of the node the pane was showing
+      const n = detNode;
+      if (!n || !g.nodes.includes(n)) return;
+      val = val.trim();
+      if (field === 'text') { if (val && val !== n.text) applyRename(n, val); return; }
+      if (val === (n[field] || '')) return;
+      snap(); n[field] = val;
+      sync(); reflow();
+    }
+    dT.addEventListener('change', () => detEdit('text', dT.value));
+    dD.addEventListener('change', () => detEdit('desc', dD.value));
+    dL.addEventListener('change', () => detEdit('url', dL.value));
+    [dT, dD, dL].forEach((f) => f.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && f !== dD) { e.preventDefault(); f.blur(); }
+      if (e.key !== 'Escape') e.stopPropagation(); // keep Delete / Ctrl+Z for the field itself
+    }));
+    { const rawDraw = draw; draw = function (d) { rawDraw(d); placeRename(); refreshDetails(); }; } // keep the rename box on its node
     const onTheme = () => { if (!closed) draw(null); };
     window.addEventListener('orgo-theme', onTheme);
 
@@ -535,6 +586,7 @@
       if (hh || n) selLink = null;
       if (hh) {
         if (hh.kind === 'add') add();
+        else if (hh.kind === 'clip') { const u = safeUrl(selected.url); if (u) window.open(u, '_blank', 'noopener'); }
         else if (hh.kind === 'del') delNode(selected);
         else dragState = { node: selected, link: hh.kind === 'link', up: hh.kind === 'up', at: { x: w.x, y: w.y }, moved: false };
       } else if (n) {
