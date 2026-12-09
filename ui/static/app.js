@@ -223,6 +223,14 @@
 
   // The generated mind-map images bake in their colours, so redraw them when the theme flips.
   window.addEventListener('orgo-theme', () => {
+    document.querySelectorAll('.rmap-block').forEach((el) => {
+      const img = el.querySelector('img');
+      if (!img || !window.OrgoRMap) return;
+      try {
+        const r = window.OrgoRMap.renderImage(el.dataset.src || '', { maxWidth: Math.max(300, Math.min(760, (el.parentElement ? el.parentElement.clientWidth : 800) - 60)) });
+        img.src = r.url; img.width = r.width; img.height = r.height;
+      } catch (e) { /* leave the old image */ }
+    });
     document.querySelectorAll('.mmap-block').forEach((el) => {
       const img = el.querySelector('img');
       if (!img || !window.OrgoMMap) return;
@@ -238,20 +246,26 @@
     box.querySelectorAll('.rmap-block').forEach((el, n) => {
       const src = el.dataset.src || '';
       el.textContent = '';
-      let sum = '';
+      let sum = '', img = null;
       try {
         if (!window.OrgoRMap) throw new Error('resource-map code did not load');
         sum = window.OrgoRMap.summarize(window.OrgoRMap.parse(src));
+        const r = window.OrgoRMap.renderImage(src, { maxWidth: Math.max(300, Math.min(760, box.clientWidth - 60)) });
+        img = document.createElement('img');
+        img.src = r.url; img.width = r.width; img.height = r.height; img.alt = 'resource map'; img.title = 'Click to open the resource map';
       } catch (e) { sum = 'Resource map error: ' + e.message; el.classList.add('bad'); }
+      const cap = document.createElement('div');
+      cap.className = 'rmap-cap';
       const t = document.createElement('span');
       t.textContent = '📚 Resource map — ' + sum;
       const b = document.createElement('button');
-      b.textContent = 'Open resource viewer';
+      b.textContent = 'Open resource map';
       b.onclick = () => {
         if (!window.OrgoRMap) { msg('The resource-map code did not load'); return; }
         window.OrgoRMap.openViewer({ src, onSave: (newSrc) => replaceMapBlock(notePath, n, newSrc, 'orgo-rmap') });
       };
-      el.appendChild(t); el.appendChild(b);
+      if (img) { img.onclick = b.onclick; el.appendChild(img); }
+      cap.appendChild(t); cap.appendChild(b); el.appendChild(cap);
     });
   }
 
