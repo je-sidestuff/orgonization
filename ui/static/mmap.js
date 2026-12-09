@@ -339,10 +339,10 @@
     const ov = document.createElement('div');
     ov.className = 'mm-overlay';
     ov.innerHTML =
-      '<div class="mm-dlg">' +
+      '<div class="mm-dlg full">' +
       '<div class="mm-head"><b>Mind map</b><span class="mm-st"></span><span class="mm-sp"></span>' +
       '<button data-a="undo" disabled>Undo</button><button data-a="add">Add child</button><button data-a="ren">Rename</button><button data-a="del">Delete node</button>' +
-      '<button data-a="save" class="on">Save</button><button data-a="cancel">Cancel</button></div>' +
+      '<button data-a="save" class="on">Save</button><button data-a="full" title="Toggle full screen">Minimize</button><button data-a="cancel">Cancel</button></div>' +
       '<div class="mm-body"><div class="mm-cv"></div><div class="mm-det hidden">' +
       '<label>Title<input class="md-t" spellcheck="false"></label>' +
       '<label>Description<textarea class="md-d" rows="7" spellcheck="false"></textarea></label>' +
@@ -781,6 +781,7 @@
       const a = e.target.dataset && e.target.dataset.a;
       if (a === 'undo') undo(); else if (a === 'add') add(); else if (a === 'ren') rename(); else if (a === 'del') del();
       else if (a === 'save') save(); else if (a === 'cancel') close();
+      else if (a === 'full') { const f = ov.firstChild.classList.toggle('full'); e.target.textContent = f ? 'Minimize' : 'Full screen'; requestAnimationFrame(() => { fit(); kick(); }); }
     });
     window.addEventListener('resize', () => { if (!closed) draw(null); });
     // the box has its size only once attached; fit then

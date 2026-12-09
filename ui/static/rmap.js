@@ -215,13 +215,14 @@
     ctx.clearRect(0, 0, W, H);
     ctx.save();
     ctx.translate(v.x, v.y); ctx.scale(v.k, v.k);
-    const dim = (n) => (st.match && !st.match.has(n.i) ? 0.16 : 1);
+    const dim = () => 1;
+    const shown = (n) => !st.match || st.match.has(n.i); // filtered-out nodes are not drawn at all
     // regions: a soft halo behind every node, so each subject reads as one coloured area
     const subj = groupsOf(L.nodes, (n) => n.subject);
     subj.forEach((g) => {
       const col = L.colorOf.get(g.k);
       ctx.fillStyle = col; ctx.globalAlpha = dark ? 0.1 : 0.09;
-      g.m.forEach((n) => { rrect(ctx, n.x - n.w / 2 - 24, n.y - n.h / 2 - 20, n.w + 48, n.h + 40, 26); ctx.fill(); });
+      g.m.forEach((n) => { if (!shown(n)) return; rrect(ctx, n.x - n.w / 2 - 24, n.y - n.h / 2 - 20, n.w + 48, n.h + 40, 26); ctx.fill(); });
     });
     // region names, drawn in the world so they scale with the map
     ctx.globalAlpha = 1; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -236,6 +237,7 @@
     const showLabel = v.k * NH >= 9;
     ctx.font = '12px system-ui, sans-serif';
     const draw = (n) => {
+      if (!shown(n)) return;
       const x = n.x - n.w / 2, y = n.y - n.h / 2, on = st.sel === n.i, hov = st.hover === n.i;
       ctx.globalAlpha = dim(n);
       if (!showLabel) { // zoomed far out: just dots
@@ -284,11 +286,11 @@
     const ov = document.createElement('div');
     ov.className = 'mm-overlay';
     ov.innerHTML =
-      '<div class="mm-dlg rm-dlg">' +
+      '<div class="mm-dlg rm-dlg full">' +
       '<div class="mm-head"><b>Resource map</b><span class="rm-title"></span><span class="mm-st"></span><span class="mm-sp"></span>' +
       '<input class="rm-q" type="search" placeholder="Search title, description, tags…" spellcheck="false">' +
       '<button data-a="clear">Clear filters</button><button data-a="fit">Fit</button><button data-a="list">List</button><button data-a="yaml">Edit YAML</button>' +
-      '<button data-a="save" class="on hidden">Save</button><button data-a="close">Close</button></div>' +
+      '<button data-a="save" class="on hidden">Save</button><button data-a="full" title="Toggle full screen">Minimize</button><button data-a="close">Close</button></div>' +
       '<div class="rm-body"><div class="rm-facets"></div>' +
       '<div class="rm-main"><div class="rm-count"></div><div class="rm-cv"><canvas class="rm-canvas"></canvas></div><div class="rm-list hidden"></div></div>' +
       '<div class="rm-detail"></div>' +
@@ -473,7 +475,7 @@
       const p = toWorld(px, py);
       for (let i = L.nodes.length - 1; i >= 0; i--) {
         const n = L.nodes[i];
-        if (match && !match.has(n.i) && sel !== n.i) continue; // faded nodes are not clickable
+        if (match && !match.has(n.i)) continue; // filtered-out nodes are not drawn or clickable
         const hw = Math.max(n.w, 12) / 2, hh = Math.max(n.h, 12) / 2;
         if (Math.abs(p.x - n.x) <= hw && Math.abs(p.y - n.y) <= hh) return i;
       }
@@ -561,6 +563,7 @@
     btn('fit').onclick = () => { view = null; kick(); };
     btn('list').onclick = () => setList(!listMode);
     btn('close').onclick = close;
+    btn('full').onclick = () => { const f = ov.firstChild.classList.toggle('full'); btn('full').textContent = f ? 'Minimize' : 'Full screen'; view = null; kick(); };
     btn('yaml').onclick = () => setMode(!yamlMode);
     btn('save').onclick = async () => {
       try {

@@ -44,7 +44,8 @@
   button { padding:4px 12px; border:1px solid var(--line); background:var(--panel); border-radius:4px; cursor:pointer; }
   button.on { background:var(--acc); color:#fff; border-color:var(--acc); }
   #msg { color:#b03030; font-size:13px; }
-  #view { flex:1; overflow:auto; padding:18px 28px; max-width:900px; }
+  #view { flex:1; overflow:auto; padding:18px 28px; }
+  #midbar { width:6px; flex:none; cursor:col-resize; background:var(--line); } #midbar:hover, #midbar.drag { background:var(--acc); }
   #editor { flex:1; width:100%; border:0; padding:14px 20px; font:13px/1.5 ui-monospace,monospace; resize:none; outline:none; }
   #newbar { margin-top:6px; display:flex; gap:4px; }
   #newbar input { flex:1; min-width:0; padding:4px 6px; border:1px solid var(--line); border-radius:4px; }
@@ -152,6 +153,7 @@
   .rm-cu { font-size:11px; color:var(--mut); margin-top:4px; word-break:break-all; }
   .rm-yaml { flex:1; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; border:0; padding:10px; resize:none; }
   .mm-overlay { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100; display:flex; align-items:center; justify-content:center; }
+  .mm-dlg.full, .mm-dlg.full.rm-dlg { width:100vw; height:100vh; border-radius:0; }
   .mm-dlg { width:min(1200px,94vw); height:min(760px,90vh); background:var(--panel); color:var(--fg); border-radius:8px; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.4); }
   .mm-head { display:flex; gap:6px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
   .mm-head .mm-sp { flex:1; }
@@ -186,6 +188,7 @@
   </div>
   <div id="tree"></div>
 </div>
+<div id="midbar" title="Drag to resize the left bar (double-click to reset)"></div>
 <div id="main">
   <div id="bar">
     <span class="path" id="path">Choose a note</span>
@@ -214,6 +217,21 @@
   </div>
 </div>
 <script>
+  // Draggable mid-bar between the file tree and the document; the width is remembered.
+  (function () {
+    var side = document.getElementById('side'), bar = document.getElementById('midbar'), DEF = 220;
+    function set(w) { side.style.width = Math.max(140, Math.min(w, window.innerWidth - 300)) + 'px'; window.dispatchEvent(new Event('resize')); }
+    var saved = 0; try { saved = parseInt(localStorage.getItem('orgo-side-w'), 10) || 0; } catch (e) {}
+    set(saved || DEF);
+    bar.addEventListener('mousedown', function (e) {
+      e.preventDefault(); bar.classList.add('drag');
+      function mv(ev) { set(ev.clientX); }
+      function up() { bar.classList.remove('drag'); document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+        try { localStorage.setItem('orgo-side-w', parseInt(side.style.width, 10)); } catch (e) {} }
+      document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    });
+    bar.addEventListener('dblclick', function () { set(DEF); try { localStorage.removeItem('orgo-side-w'); } catch (e) {} });
+  })();
   // Settings menu: theme toggle, remembered across reloads. (The Pixi node map and timeline keep their light backdrop.)
   (function () {
     var dark = false;
