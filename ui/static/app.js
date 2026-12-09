@@ -49,15 +49,41 @@
         while (i < lines.length && /^>/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ''));
         out.push('<blockquote>' + markdown(buf.join('\n')) + '</blockquote>');
       } else if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
-        const ordered = /^\s*\d/.test(l), buf = [];
-        while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
-          let t = lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, '');
-          t = t.replace(/^\[( |x|X)\]\s+/, (_, c) => '<input type="checkbox" disabled' + (c === ' ' ? '' : ' checked') + '> ');
-          // inline() escapes, so keep the checkbox out of it
-          const cb = /^<input[^>]*> /.exec(t);
-          buf.push('<li>' + (cb ? cb[0] + inline(t.slice(cb[0].length)) : inline(t)) + '</li>');
+        // Nested lists: items are placed by leading-whitespace depth (tab = 4 spaces).
+        const itemRe = /^([ \t]*)([-*+]|\d+[.)])\s+(.*)$/;
+        const root = { indent: -1, ordered: false, items: [] };
+        const stack = [root]; // open lists, shallowest first
+        while (i < lines.length && itemRe.test(lines[i])) {
+          const im = itemRe.exec(lines[i++]);
+          const indent = im[1].replace(/\t/g, '    ').length;
+          const ordered = /^\d/.test(im[2]);
+          while (stack.length > 1 && indent < stack[stack.length - 1].indent) stack.pop();
+          let top = stack[stack.length - 1];
+          if (top === root && !root.items.length) { top.indent = indent; top.ordered = ordered; }
+          else if (indent > top.indent) {
+            // deeper than the current list: nest under its last item
+            const parent = top.items[top.items.length - 1];
+            const sub = { indent, ordered, items: [] };
+            parent.kids.push(sub); stack.push(sub); top = sub;
+          } else if (stack.length > 1 && top.ordered !== ordered && indent === top.indent) {
+            // same depth, other list type: start a sibling list
+            const parentList = stack[stack.length - 2];
+            const parent = parentList.items[parentList.items.length - 1];
+            const sub = { indent, ordered, items: [] };
+            parent.kids.push(sub); stack.pop(); stack.push(sub); top = sub;
+          }
+          top.items.push({ text: im[3], kids: [] });
         }
-        out.push((ordered ? '<ol>' : '<ul>') + buf.join('') + (ordered ? '</ol>' : '</ul>'));
+        const renderList = (lst) => {
+          const tag = lst.ordered ? 'ol' : 'ul';
+          return '<' + tag + '>' + lst.items.map((it) => {
+            let t = it.text.replace(/^\[( |x|X)\]\s+/, (_, c) => '<input type="checkbox" disabled' + (c === ' ' ? '' : ' checked') + '> ');
+            // inline() escapes, so keep the checkbox out of it
+            const cb = /^<input[^>]*> /.exec(t);
+            return '<li>' + (cb ? cb[0] + inline(t.slice(cb[0].length)) : inline(t)) + it.kids.map(renderList).join('') + '</li>';
+          }).join('') + '</' + tag + '>';
+        };
+        out.push(renderList(root));
       } else if (/^\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1])) {
         const cells = (r) => r.replace(/^\||\|\s*$/g, '').split('|').map((c) => c.trim());
         let t = '<table><tr>' + cells(l).map((c) => '<th>' + inline(c) + '</th>').join('') + '</tr>';
