@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>orgonization</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#fafafa; --fg:#222; --mut:#777; --line:#ddd; --acc:#2b6cb0; --side:#f0f0f2; --panel:#fff; --hov:#e2e2e8; --code:#f0f0f2; }
+  body.dark { --bg:#16181d; --fg:#e2e4e9; --mut:#9aa0ab; --line:#363a44; --acc:#4a8fd9; --side:#1e2128; --panel:#1b1e25; --hov:#2a2e38; --code:#262a33; color-scheme:dark; }
+  body.dark button { background:#2c323e; border-color:#4b5365; color:#eef0f4; box-shadow:0 1px 0 rgba(255,255,255,.06) inset, 0 1px 2px rgba(0,0,0,.5); }
+  body.dark button:hover:not(:disabled) { background:#3a4252; border-color:#6f7a92; }
+  body.dark button.on { background:var(--acc); border-color:#7fb2ee; color:#fff; }
+  body.dark button.on:hover:not(:disabled) { background:#5b9fe8; }
+  body.dark #btn-delete { color:#f28b8b; }
+  body.dark .mmap-block { background:var(--panel); border-color:var(--line); }
+  body.dark .mm-rename { background:#262a33; color:#e2e4e9; border-color:#4a8fd9; }
+  input, textarea { background:var(--panel); color:var(--fg); }
+  .mm-det { width:300px; border-left:1px solid var(--line); padding:10px; display:flex; flex-direction:column; gap:10px; overflow:auto; }
+  .mm-det label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--mut); }
+  .mm-det input, .mm-det textarea { border:1px solid var(--line); border-radius:4px; padding:5px 6px; font:13px/1.4 system-ui,sans-serif; color:var(--fg); resize:vertical; }
+  .mm-det .md-note { font-size:11px; color:var(--mut); }
+  button { color:var(--fg); }
+  button.on { color:#fff; }
+  #cfg { position:relative; display:inline-block; }
+  #cfg-menu { position:absolute; right:0; top:100%; margin-top:4px; min-width:190px; background:var(--panel); border:1px solid var(--line); border-radius:6px; box-shadow:0 4px 18px rgba(0,0,0,.3); padding:8px 10px; z-index:50; font-size:13px; }
+  #cfg-menu .cfgtitle { font-weight:600; margin-bottom:4px; }
+  #cfg-menu label { display:flex; gap:6px; align-items:center; cursor:pointer; }
+  .mm-rename { position:absolute; z-index:5; border:2px solid #2b6cb0; border-radius:12px; padding:0 8px; text-align:center; outline:none; background:#fff; color:#222; font-family:system-ui,sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui,sans-serif; color:var(--fg); background:var(--bg); display:flex; height:100vh; }
+  #side { width:300px; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  #side header { padding:10px; border-bottom:1px solid var(--line); }
+  #side h1 { font-size:16px; margin:0 0 6px; }
+  #root { color:var(--mut); font-size:12px; word-break:break-all; }
+  #filter { width:100%; padding:5px; margin-top:6px; }
+  #tree { overflow:auto; flex:1; padding:6px 0; font-size:13px; }
+  #tree .dir { font-weight:600; padding:2px 8px; cursor:pointer; user-select:none; }
+  #tree .file { padding:2px 8px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #tree .file:hover, #tree .dir:hover { background:var(--hov); }
+  #tree .file.sel { background:var(--acc); color:#fff; }
+  #main { position:relative; flex:1; display:flex; flex-direction:column; min-width:0; }
+  #bar { display:flex; gap:8px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--line); background:var(--panel); }
+  #bar .path { flex:1; color:var(--mut); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  button { padding:4px 12px; border:1px solid var(--line); background:var(--panel); border-radius:4px; cursor:pointer; }
+  button.on { background:var(--acc); color:#fff; border-color:var(--acc); }
+  #msg { color:#b03030; font-size:13px; }
+  #view { flex:1; overflow:auto; padding:18px 28px; }
+  #midbar { width:6px; flex:none; cursor:col-resize; background:var(--line); } #midbar:hover, #midbar.drag { background:var(--acc); }
+  #editor { flex:1; width:100%; border:0; padding:14px 20px; font:13px/1.5 ui-monospace,monospace; resize:none; outline:none; }
+  #newbar { margin-top:6px; display:flex; gap:4px; }
+  #newbar input { flex:1; min-width:0; padding:4px 6px; border:1px solid var(--line); border-radius:4px; }
+  #overtime { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; }
+  #activity { padding:18px 28px; flex-shrink:0; }
+  #tl-canvas { height:460px; flex-shrink:0; position:relative; overflow:hidden; background:var(--panel); }
+  #timecfg { padding:8px 10px; border-bottom:1px solid var(--line); font-size:12px; display:flex; flex-direction:column; gap:3px; }
+  #timecfg .cfgtitle { font-weight:600; font-size:13px; }
+  #timeline { flex-shrink:0; background:var(--panel); border-top:1px solid var(--line); }
+  #timeline canvas { display:block; }
+  body.dark #tl-tip { background:#e2e4e9; color:#16181d; }
+  #tl-tip { position:absolute; pointer-events:none; background:#222; color:#fff; font-size:12px; padding:4px 8px; border-radius:4px; z-index:12; white-space:nowrap; }
+  #mapcfg { padding:8px 10px; border-bottom:1px solid var(--line); font-size:12px; display:flex; flex-direction:column; gap:3px; }
+  #mapcfg .cfgtitle { font-weight:600; font-size:13px; }
+  #mapcfg button { align-self:flex-start; }
+  #mapcfg input[type=range] { width:110px; vertical-align:middle; }
+  #map { flex:1; min-height:0; background:var(--panel); overflow:hidden; }
+  #map canvas { display:block; }
+  #map svg { width:100%; height:100%; display:block; cursor:grab; }
+  #map svg.drag { cursor:grabbing; }
+  #map svg text.nl { font-size:10px; fill:var(--fg); cursor:pointer; user-select:none; }
+  #map svg text.nl.hl { font-weight:700; fill:#c05621; }
+  #map circle.n.hl { stroke:#c05621; stroke-width:4; }
+  #tree .file.hl { background:#fbd38d; }
+  #tree .file.sel.hl { background:var(--acc); outline:2px solid #c05621; }
+  #btn-delete { color:#b03030; }
+  #nav { display:inline-flex; gap:2px; margin-left:8px; }
+  #nav button:disabled { opacity:.35; cursor:default; }
+  #map svg text.al { font-size:11px; font-weight:600; fill:var(--mut); pointer-events:none; }
+  #map circle.n { cursor:pointer; stroke:#fff; stroke-width:1.5; }
+  #map circle.n.sel { stroke:#000; stroke-width:2.5; }
+  #preview { position:absolute; top:56px; right:16px; width:360px; max-width:45%; max-height:calc(100% - 80px); display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:6px; box-shadow:0 4px 18px rgba(0,0,0,.25); z-index:10; }
+  #preview .pvhead { display:flex; align-items:center; gap:4px; padding:5px 8px; background:var(--side); border-bottom:1px solid var(--line); border-radius:6px 6px 0 0; }
+  #preview .pvtitle { flex:1; font-size:12px; color:var(--mut); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #preview .pvhead button { padding:0 7px; line-height:20px; }
+  #pv-body { overflow:auto; padding:6px 14px 12px; font-size:14px; }
+  #pv-body h1,#pv-body h2,#pv-body h3 { border-bottom:1px solid var(--line); padding-bottom:3px; }
+  #pv-body pre { background:var(--code); padding:8px; overflow:auto; border-radius:4px; }
+  #pv-body pre.plain { white-space:pre-wrap; }
+  #pv-body a { color:var(--acc); }
+  #preview.min { max-height:none; }
+  #preview.min #pv-body { display:none; }
+  #preview.min .pvhead { border-bottom:0; border-radius:6px; }
+  .hidden { display:none !important; }
+  #view h1,#view h2,#view h3 { border-bottom:1px solid var(--line); padding-bottom:3px; }
+  #view pre { background:var(--code); padding:10px; overflow:auto; border-radius:4px; }
+  #view code { background:var(--code); padding:1px 4px; border-radius:3px; }
+  #view pre code { padding:0; background:none; }
+  #view table { border-collapse:collapse; } #view td,#view th { border:1px solid var(--line); padding:3px 8px; }
+  #view blockquote { margin:0; padding-left:12px; border-left:3px solid var(--line); color:var(--mut); }
+  #view a { color:var(--acc); }
+  #view ul, #view ol { padding-left:1.6em; margin:.5em 0; }
+  #view li ul, #view li ol { margin:.15em 0; }
+  #view ul { list-style:disc; } #view ul ul { list-style:circle; } #view ul ul ul { list-style:square; }
+  #view pre.plain { white-space:pre-wrap; }
+  svg text { font-size:10px; fill:var(--mut); }
+  .mmap-block { margin:10px 0; display:inline-block; max-width:100%; border:1px solid var(--line); border-radius:6px; background:#fff; padding:4px; } /* mind-map images are drawn on white, so the card stays white */
+  .mmap-block img { display:block; max-width:100%; height:auto; cursor:pointer; }
+  .mmap-block .mm-bar { text-align:right; padding-top:3px; }
+  .mmap-block .mm-bar button { font-size:12px; padding:1px 8px; }
+  .mm-err { color:#b03030; font-size:13px; padding:6px; }
+  .rmap-block { margin:10px 0; display:flex; flex-direction:column; gap:6px; align-items:flex-start; border:1px solid var(--line); border-radius:6px; background:var(--panel); padding:8px 12px; }
+  .rmap-block img { max-width:100%; border-radius:4px; cursor:pointer; }
+  .rmap-cap { display:flex; gap:12px; align-items:center; font-size:13px; }
+  .rm-cv { flex:1; min-height:0; position:relative; overflow:hidden; background:var(--panel); }
+  .rm-canvas { position:absolute; left:0; top:0; cursor:grab; }
+  .rm-detail { width:300px; overflow:auto; border-left:1px solid var(--line); padding:12px 14px; }
+  .rd-bar { height:5px; border-radius:3px; margin-bottom:8px; }
+  .rd-t { margin:0 0 6px; font-size:17px; line-height:1.25; }
+  .rd-d { font-size:13px; line-height:1.45; margin:8px 0; }
+  .rd-h { font-size:11px; font-weight:600; color:var(--mut); text-transform:uppercase; letter-spacing:.04em; margin:12px 0 4px; }
+  .rd-open { display:inline-block; color:var(--acc); font-weight:600; text-decoration:none; }
+  .rd-open:hover { text-decoration:underline; }
+  .rd-x { margin-top:14px; font-size:12px; } .rd-x a { cursor:pointer; color:var(--acc); }
+  .rd-leg { display:flex; align-items:center; gap:8px; padding:3px 6px; border-radius:5px; cursor:pointer; font-size:13px; }
+  .rd-leg:hover { background:var(--hov); } .rd-leg.on { background:var(--hov); font-weight:600; }
+  .rd-leg i { margin-left:auto; font-style:normal; color:var(--mut); }
+  .rd-sw { width:12px; height:12px; border-radius:50%; flex:none; }
+  .rmap-block.bad { color:#b03030; }
+  .rm-dlg { width:min(1300px,96vw); }
+  .rm-title { color:var(--mut); margin-left:6px; }
+  .rm-q { width:260px; padding:4px 8px; border:1px solid var(--line); border-radius:4px; }
+  .rm-body { flex:1; min-height:0; display:flex; }
+  .rm-facets { width:290px; overflow:auto; border-right:1px solid var(--line); padding:8px 10px; }
+  .rm-fs { margin-bottom:12px; }
+  .rm-fh { font-size:12px; font-weight:600; color:var(--mut); text-transform:uppercase; letter-spacing:.04em; margin-bottom:4px; }
+  .rm-fh a { font-weight:400; text-transform:none; cursor:pointer; color:var(--acc); margin-left:6px; }
+  .rm-spec { font-weight:400; text-transform:none; font-size:10px; border:1px solid var(--line); border-radius:8px; padding:0 5px; }
+  .rm-vals { display:flex; flex-wrap:wrap; gap:4px; }
+  .rm-chip { font-size:12px; padding:1px 8px; border-radius:11px; }
+  .rm-chip i { font-style:normal; color:var(--mut); margin-left:2px; }
+  .rm-chip.on i { color:#fff; }
+  .rm-chip.zero { opacity:.5; }
+  .rm-main { flex:1; min-width:0; display:flex; flex-direction:column; }
+  .rm-count { padding:6px 12px; font-size:12px; color:var(--mut); border-bottom:1px solid var(--line); }
+  .rm-list { flex:1; overflow:auto; padding:8px 12px; }
+  .rm-card { border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin-bottom:8px; background:var(--panel); }
+  .rm-ct { font-weight:600; }
+  .rm-ct a { color:var(--acc); text-decoration:none; }
+  .rm-ct a:hover { text-decoration:underline; }
+  .rm-cd { font-size:13px; margin-top:2px; }
+  .rm-cp, .rm-cm { margin-top:5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+  .rm-sep { color:var(--mut); }
+  .rm-tag { font-size:11px; padding:0 7px; border-radius:9px; background:var(--code); border:1px solid var(--line); cursor:pointer; user-select:none; }
+  .rm-tag.p { font-weight:600; }
+  .rm-tag.s { border-style:dashed; }
+  .rm-tag.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .rm-cu { font-size:11px; color:var(--mut); margin-top:4px; word-break:break-all; }
+  .rm-yaml { flex:1; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; border:0; padding:10px; resize:none; }
+  .mm-overlay { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100; display:flex; align-items:center; justify-content:center; }
+  .mm-dlg.full, .mm-dlg.full.rm-dlg { width:100vw; height:100vh; border-radius:0; }
+  .mm-dlg { width:min(1200px,94vw); height:min(760px,90vh); background:var(--panel); color:var(--fg); border-radius:8px; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.4); }
+  .mm-head { display:flex; gap:6px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .mm-head .mm-sp { flex:1; }
+  .mm-st { font-size:12px; margin-left:8px; }
+  .mm-body { flex:1; min-height:0; display:flex; }
+  .mm-cv { flex:1; min-width:0; position:relative; overflow:hidden; }
+  .mm-cv canvas { display:block; touch-action:none; }
+  .mm-yaml { width:300px; border:0; border-left:1px solid var(--line); padding:10px; font:12px/1.45 ui-monospace,monospace; resize:none; outline:none; }
+  .mm-hint { font-size:11px; color:var(--mut); padding:4px 12px; border-top:1px solid var(--line); }
+</style>
+</head>
+<body>
+<div id="side">
+  <header>
+    <h1>orgonization</h1>
+    <div id="root"></div>
+    <input id="filter" placeholder="filter files…">
+    <div id="newbar"><input id="new-name" list="name-hints" placeholder="new note, e.g. ideas/foo.md" autocomplete="off"><button id="btn-new">New note</button></div>
+    <datalist id="name-hints"></datalist>
+  </header>
+  <div id="timecfg">
+    <div class="cfgtitle">Over time</div>
+    <div><button id="btn-activity">Activity &amp; timeline</button></div>
+  </div>
+  <div id="mapcfg">
+    <div class="cfgtitle">Node map</div>
+    <button id="btn-map">Show map</button>
+    <label><input type="checkbox" id="map-areas" checked> folder areas</label>
+    <label><input type="checkbox" id="map-links" checked> links (dotted)</label>
+    <label><input type="checkbox" id="map-labels" checked> file names</label>
+    <label>link pull <input type="range" id="map-pull" min="0" max="100" value="50"></label>
+  </div>
+  <div id="tree"></div>
+</div>
+<div id="midbar" title="Drag to resize the left bar (double-click to reset)"></div>
+<div id="main">
+  <div id="bar">
+    <span class="path" id="path">Choose a note</span>
+    <span id="msg"></span>
+    <button id="btn-view" class="on">View</button>
+    <button id="btn-edit">Edit</button>
+    <button id="btn-save" class="hidden">Save</button>
+    <button id="btn-move" title="Move or rename the open note (or the selected node on the map); links to and from it are updated">Move</button>
+    <button id="btn-delete" title="Delete the open note (or the selected node on the map)">Delete</button>
+<span id="cfg"><button id="btn-cfg" title="Settings">⚙</button><div id="cfg-menu" class="hidden"><div class="cfgtitle">Settings</div><label><input type="checkbox" id="cfg-dark"> Dark theme</label></div></span>
+    <span id="nav"><button id="btn-back" title="Back to the previously opened note (Alt+Left)" disabled>◀</button><button id="btn-fwd" title="Forward to the next opened note (Alt+Right)" disabled>▶</button></span>
+  </div>
+  <div id="view"></div>
+  <textarea id="editor" class="hidden" spellcheck="false"></textarea>
+  <div id="overtime" class="hidden">
+    <div id="activity"></div>
+    <div id="timeline"></div>
+  </div>
+  <div id="map" class="hidden"></div>
+  <div id="preview" class="hidden">
+    <div class="pvhead"><span class="pvtitle" id="pv-title"></span>
+      <button id="pv-open" title="Open this note">Open</button>
+      <button id="pv-min" title="Minimize">–</button>
+      <button id="pv-close" title="Close">×</button></div>
+    <div id="pv-body"></div>
+  </div>
+</div>
+<script>
+  // Draggable mid-bar between the file tree and the document; the width is remembered.
+  (function () {
+    var side = document.getElementById('side'), bar = document.getElementById('midbar'), DEF = 220;
+    function set(w) { side.style.width = Math.max(140, Math.min(w, window.innerWidth - 300)) + 'px'; window.dispatchEvent(new Event('resize')); }
+    var saved = 0; try { saved = parseInt(localStorage.getItem('orgo-side-w'), 10) || 0; } catch (e) {}
+    set(saved || DEF);
+    bar.addEventListener('mousedown', function (e) {
+      e.preventDefault(); bar.classList.add('drag');
+      function mv(ev) { set(ev.clientX); }
+      function up() { bar.classList.remove('drag'); document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+        try { localStorage.setItem('orgo-side-w', parseInt(side.style.width, 10)); } catch (e) {} }
+      document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    });
+    bar.addEventListener('dblclick', function () { set(DEF); try { localStorage.removeItem('orgo-side-w'); } catch (e) {} });
+  })();
+  // Settings menu: theme toggle, remembered across reloads. (The Pixi node map and timeline keep their light backdrop.)
+  (function () {
+    var dark = false;
+    try { dark = localStorage.getItem('orgo-theme') === 'dark'; } catch (e) {}
+    function apply() { document.body.classList.toggle('dark', dark); document.getElementById('cfg-dark').checked = dark; window.dispatchEvent(new Event('orgo-theme')); }
+    var menu = document.getElementById('cfg-menu');
+    document.getElementById('btn-cfg').onclick = function (e) { e.stopPropagation(); menu.classList.toggle('hidden'); };
+    menu.onclick = function (e) { e.stopPropagation(); };
+    document.addEventListener('click', function () { menu.classList.add('hidden'); });
+    document.getElementById('cfg-dark').onchange = function () {
+      dark = this.checked; try { localStorage.setItem('orgo-theme', dark ? 'dark' : 'light'); } catch (e) {}
+      apply();
+    };
+    apply();
+  })();
+  // PixiJS draws the node map. Prefer a vendored copy (static/vendor/pixi.min.js, v7) so the UI works
+  // offline; otherwise try the CDN; if neither loads the map falls back to plain SVG.
+  (function () {
+    function load(src, ok, fail) {
+      var s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = fail;
+      document.head.appendChild(s);
+    }
+    function noop() {}
+    function main() { load('app.js', noop, noop); }
+    // mmap.js (mind maps) goes first; the viewer still works if it fails to load.
+    // rmap.js (resource maps) reads YAML through mmap.js, so it loads right after it.
+    function app() { load('mmap.js', function () { load('rmap.js', main, main); }, main); }
+    load('vendor/pixi.min.js', app, function () {
+      load('https://cdn.jsdelivr.net/npm/pixi.js@7.4.2/dist/pixi.min.js', app, app);
+    });
+  })();
+</script>
+</body>
+</html>
