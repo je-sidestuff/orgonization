@@ -103,6 +103,38 @@
   .mmap-block .mm-bar { text-align:right; padding-top:3px; }
   .mmap-block .mm-bar button { font-size:12px; padding:1px 8px; }
   .mm-err { color:#b03030; font-size:13px; padding:6px; }
+  .rmap-block { margin:10px 0; display:flex; gap:12px; align-items:center; border:1px solid var(--line); border-radius:6px; background:var(--panel); padding:8px 12px; }
+  .rmap-block.bad { color:#b03030; }
+  .rm-dlg { width:min(1300px,96vw); }
+  .rm-title { color:var(--mut); margin-left:6px; }
+  .rm-q { width:260px; padding:4px 8px; border:1px solid var(--line); border-radius:4px; }
+  .rm-body { flex:1; min-height:0; display:flex; }
+  .rm-facets { width:290px; overflow:auto; border-right:1px solid var(--line); padding:8px 10px; }
+  .rm-fs { margin-bottom:12px; }
+  .rm-fh { font-size:12px; font-weight:600; color:var(--mut); text-transform:uppercase; letter-spacing:.04em; margin-bottom:4px; }
+  .rm-fh a { font-weight:400; text-transform:none; cursor:pointer; color:var(--acc); margin-left:6px; }
+  .rm-spec { font-weight:400; text-transform:none; font-size:10px; border:1px solid var(--line); border-radius:8px; padding:0 5px; }
+  .rm-vals { display:flex; flex-wrap:wrap; gap:4px; }
+  .rm-chip { font-size:12px; padding:1px 8px; border-radius:11px; }
+  .rm-chip i { font-style:normal; color:var(--mut); margin-left:2px; }
+  .rm-chip.on i { color:#fff; }
+  .rm-chip.zero { opacity:.5; }
+  .rm-main { flex:1; min-width:0; display:flex; flex-direction:column; }
+  .rm-count { padding:6px 12px; font-size:12px; color:var(--mut); border-bottom:1px solid var(--line); }
+  .rm-list { flex:1; overflow:auto; padding:8px 12px; }
+  .rm-card { border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin-bottom:8px; background:var(--panel); }
+  .rm-ct { font-weight:600; }
+  .rm-ct a { color:var(--acc); text-decoration:none; }
+  .rm-ct a:hover { text-decoration:underline; }
+  .rm-cd { font-size:13px; margin-top:2px; }
+  .rm-cp, .rm-cm { margin-top:5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+  .rm-sep { color:var(--mut); }
+  .rm-tag { font-size:11px; padding:0 7px; border-radius:9px; background:var(--code); border:1px solid var(--line); cursor:pointer; user-select:none; }
+  .rm-tag.p { font-weight:600; }
+  .rm-tag.s { border-style:dashed; }
+  .rm-tag.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .rm-cu { font-size:11px; color:var(--mut); margin-top:4px; word-break:break-all; }
+  .rm-yaml { flex:1; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; border:0; padding:10px; resize:none; }
   .mm-overlay { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100; display:flex; align-items:center; justify-content:center; }
   .mm-dlg { width:min(1200px,94vw); height:min(760px,90vh); background:var(--panel); color:var(--fg); border-radius:8px; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.4); }
   .mm-head { display:flex; gap:6px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
@@ -192,7 +224,8 @@
     function noop() {}
     function main() { load('app.js', noop, noop); }
     // mmap.js (mind maps) goes first; the viewer still works if it fails to load.
-    function app() { load('mmap.js', main, main); }
+    // rmap.js (resource maps) reads YAML through mmap.js, so it loads right after it.
+    function app() { load('mmap.js', function () { load('rmap.js', main, main); }, main); }
     load('vendor/pixi.min.js', app, function () {
       load('https://cdn.jsdelivr.net/npm/pixi.js@7.4.2/dist/pixi.min.js', app, app);
     });

@@ -38,6 +38,7 @@
         while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
         i++;
         if (info === 'orgo-mmap') out.push('<div class="mmap-block" data-src="' + esc(buf.join('\n')) + '"></div>');
+        else if (info === 'orgo-rmap') out.push('<div class="rmap-block" data-src="' + esc(buf.join('\n')) + '"></div>');
         else out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
       } else if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) {
         out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>'); i++;
@@ -191,7 +192,7 @@
     if (m === 'view' && has) {
       const text = $('editor').value;
       if (/\.txt$/i.test(current)) $('view').innerHTML = '<pre class="plain">' + esc(text) + '</pre>';
-      else { $('view').innerHTML = markdown(text); hydrateMaps($('view'), current); }
+      else { $('view').innerHTML = markdown(text); hydrateMaps($('view'), current); hydrateRmaps($('view'), current); }
     }
   }
 
@@ -232,17 +233,39 @@
     });
   });
 
+  // ---- resource maps: ```orgo-rmap blocks show a summary; the button opens the filter viewer ----
+  function hydrateRmaps(box, notePath) {
+    box.querySelectorAll('.rmap-block').forEach((el, n) => {
+      const src = el.dataset.src || '';
+      el.textContent = '';
+      let sum = '';
+      try {
+        if (!window.OrgoRMap) throw new Error('resource-map code did not load');
+        sum = window.OrgoRMap.summarize(window.OrgoRMap.parse(src));
+      } catch (e) { sum = 'Resource map error: ' + e.message; el.classList.add('bad'); }
+      const t = document.createElement('span');
+      t.textContent = '📚 Resource map — ' + sum;
+      const b = document.createElement('button');
+      b.textContent = 'Open resource viewer';
+      b.onclick = () => {
+        if (!window.OrgoRMap) { msg('The resource-map code did not load'); return; }
+        window.OrgoRMap.openViewer({ src, onSave: (newSrc) => replaceMapBlock(notePath, n, newSrc, 'orgo-rmap') });
+      };
+      el.appendChild(t); el.appendChild(b);
+    });
+  }
+
   function openMapEditor(notePath, n, src) {
     if (!window.OrgoMMap) { msg('The mind-map code did not load'); return; }
     window.OrgoMMap.openEditor({ src, onSave: (newSrc) => replaceMapBlock(notePath, n, newSrc) });
   }
 
   // Replace the n-th ```orgo-mmap block of a note with newSrc and save the note.
-  function spliceMapBlock(text, n, newSrc) {
+  function spliceMapBlock(text, n, newSrc, fence) {
     const lines = text.split('\n');
     let seen = -1;
     for (let i = 0; i < lines.length; i++) {
-      if (!/^```\s*orgo-mmap\s*$/.test(lines[i])) continue;
+      if (lines[i].replace(/^```\s*/, '').trim() !== (fence || 'orgo-mmap') || !/^```/.test(lines[i])) continue;
       let j = i + 1;
       while (j < lines.length && !/^```/.test(lines[j])) j++;
       if (++seen === n) { lines.splice(i + 1, j - i - 1, ...newSrc.split('\n')); return lines.join('\n'); }
@@ -251,9 +274,9 @@
     throw new Error('that mind map is no longer in the note');
   }
 
-  async function replaceMapBlock(notePath, n, newSrc) {
+  async function replaceMapBlock(notePath, n, newSrc, fence) {
     if (notePath === current) {
-      $('editor').value = spliceMapBlock($('editor').value, n, newSrc);
+      $('editor').value = spliceMapBlock($('editor').value, n, newSrc, fence);
       dirty = true;
       await save();
       if (dirty) throw new Error($('msg').textContent || 'could not save the note');
@@ -261,7 +284,7 @@
       return;
     }
     const f = await api('api/file?path=' + encodeURIComponent(notePath));
-    const text = spliceMapBlock(f.content, n, newSrc);
+    const text = spliceMapBlock(f.content, n, newSrc, fence);
     await api('api/file?path=' + encodeURIComponent(notePath) + '&baseModTime=' + encodeURIComponent(f.modTime), { method: 'PUT', body: text });
     msg('Saved mind map');
     if (notePath === previewPath) showPreview();
@@ -1228,7 +1251,7 @@
       const f = await api('api/file?path=' + encodeURIComponent(path));
       if (seq !== previewSeq) return;
       $('pv-body').innerHTML = /\.txt$/i.test(path) ? '<pre class="plain">' + esc(f.content) + '</pre>' : markdown(f.content);
-      hydrateMaps($('pv-body'), path);
+      hydrateMaps($('pv-body'), path); hydrateRmaps($('pv-body'), path);
     } catch (e) {
       if (seq === previewSeq) $('pv-body').textContent = e.message;
     }
